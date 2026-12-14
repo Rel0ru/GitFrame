@@ -72,7 +72,9 @@ export function blurEffect(image: RGBAImage): number | null {
  *
  * The median of each window comes from a fixed 19-exchange network (the
  * `opt_med9` network in N. Devillard, "Fast median search: an ANSI C
- * implementation", 1998), written out on local variables. This runs once per
+ * implementation", 1998), written out on local variables. Where an exchange
+ * leaves one of its two values unread for the rest of the network, only the
+ * kept side is written (a one-sided min or max). This runs once per
  * pixel at scoring size, over half a million times a frame, so the exchanges
  * are inlined: as calls to a helper they were the largest single cost of a
  * batch run.
@@ -99,16 +101,16 @@ function median3x3(src: Float32Array, width: number, height: number): Float32Arr
       if (p1 > p2) { t = p1; p1 = p2; p2 = t; }
       if (p4 > p5) { t = p4; p4 = p5; p5 = t; }
       if (p7 > p8) { t = p7; p7 = p8; p8 = t; }
-      if (p0 > p3) { t = p0; p0 = p3; p3 = t; }
-      if (p5 > p8) { t = p5; p5 = p8; p8 = t; }
+      if (p0 > p3) p3 = p0;
+      if (p5 > p8) p5 = p8;
       if (p4 > p7) { t = p4; p4 = p7; p7 = t; }
-      if (p3 > p6) { t = p3; p3 = p6; p6 = t; }
-      if (p1 > p4) { t = p1; p1 = p4; p4 = t; }
-      if (p2 > p5) { t = p2; p2 = p5; p5 = t; }
-      if (p4 > p7) { t = p4; p4 = p7; p7 = t; }
+      if (p3 > p6) p6 = p3;
+      if (p1 > p4) p4 = p1;
+      if (p2 > p5) p2 = p5;
+      if (p4 > p7) p4 = p7;
       if (p4 > p2) { t = p4; p4 = p2; p2 = t; }
-      if (p6 > p4) { t = p6; p6 = p4; p4 = t; }
-      if (p4 > p2) { t = p4; p4 = p2; p2 = t; }
+      if (p6 > p4) p4 = p6;
+      if (p4 > p2) p4 = p2;
       out[mid + x] = p4;
     }
   }

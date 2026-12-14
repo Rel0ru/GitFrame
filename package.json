@@ -26,13 +26,8 @@
     "eslint": "^9.39.5",
     "jsdom": "^26.1.0",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.67.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.0",
     "wrangler": "^4.156.0"
-  },
-  "overrides": {
-    "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.1"
-    }
   }
 }
