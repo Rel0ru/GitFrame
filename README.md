@@ -150,11 +150,17 @@ Deployed to Cloudflare Workers with static assets, at
 - `CLOUDFLARE_ACCOUNT_ID`
 
 Without them the workflow skips the deploy step with a notice rather than
-failing. To deploy by hand:
+failing.
+
+To deploy by hand, e.g. while GitHub Actions can't run: from a clean checkout of
+`main`, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set in the
+environment, run the same checks the workflow runs, then deploy:
 
 ```bash
-npm run deploy
+npm ci && npm run lint && npm run typecheck && npm run coverage && npm run deploy
 ```
+
+`npm run deploy` builds `dist/client` first, so it never ships a stale build.
 
 ## Licence
 
