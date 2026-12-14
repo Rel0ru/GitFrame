@@ -25,8 +25,8 @@ account is locked due to a billing issue"), nothing reaches CI or CodeQL:
 
 1. Run the checks above locally on the PR head.
 2. Merge with `gh api -X PUT repos/reloru/GitFrame/pulls/<n>/merge -f
-   merge_method=squash`. The ruleset's code-scanning rule blocks the merge
-   without CodeQL results; `reloru` is on its bypass list, so this goes through.
+   merge_method=squash`. If the ruleset requires CodeQL results again,
+   `reloru` is on its bypass list, so this still goes through.
 3. From a clean checkout of the merged `main`: `npm ci && npm run deploy`, with
    `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment.
 4. Check `/healthz`, and that the live `/app.js` matches `dist/client/app.js`.
