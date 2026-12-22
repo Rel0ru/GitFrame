@@ -3363,9 +3363,10 @@ describe('an export too big for one share sheet', () => {
     const h = await withParts(() => Promise.resolve('shared'));
     expect(h.shareCalls).toHaveLength(0);
     expect(h.el('save-sheet').hidden).toBe(false);
-    expect(h.el('save-title').textContent).toBe('Save 5 frames');
+    expect(h.el('save-title').textContent).toBe('Save 5\u00a0frames');
+    expect(h.el('save-wait').hidden).toBe(true);
     expect(h.el('save-detail').textContent).toBe(
-      '40 B is too much to share at once. Save it in 3 parts, one tap each.',
+      '40 B is too much to share at once. For Photos, save it in 3 parts, one tap each. For Files, one ZIP is quicker.',
     );
     expect(h.el('save-part').textContent).toBe('Save part 1 of 3 · 2\u00a0frames');
     expect(h.el('save-zip').textContent).toBe('Save as one ZIP file');
@@ -3386,7 +3387,7 @@ describe('an export too big for one share sheet', () => {
     expect(h.el('save-detail').textContent).toBe('2 of 3 parts saved · 1\u00a0frame to go');
     expect(h.el('save-part').textContent).toBe('Save part 3 of 3 · 1\u00a0frame');
     // One frame left is an image, not something to zip.
-    expect(h.el('save-zip').hidden).toBe(true);
+    expect(h.el('save-zip').textContent).toBe('Download it instead');
 
     await tap(h, 'save-part');
     expect(h.el('save-sheet').hidden).toBe(true);
@@ -3451,6 +3452,131 @@ describe('an export too big for one share sheet', () => {
     await tap(h, 'save-zip');
     expect(h.shareCalls).toHaveLength(1);
     expect(h.downloads).toHaveLength(0);
+  });
+
+  describe('while the phone is still saving the last share', () => {
+    /** A share that finishes when the test says so. */
+    function pendingShare(): { shareFiles: () => Promise<ShareOutcome>; finish: (outcome: ShareOutcome) => Promise<void> } {
+      let resolve!: (outcome: ShareOutcome) => void;
+      return {
+        shareFiles: () =>
+          new Promise<ShareOutcome>((settle) => {
+            resolve = settle;
+          }),
+        finish: async (outcome) => {
+          resolve(outcome);
+          await tick();
+        },
+      };
+    }
+
+    it('says it is waiting, and counts up, instead of looking frozen', async () => {
+      const share = pendingShare();
+      const timers = new ManualTimers();
+      let clock = 0;
+      const h = await withParts(share.shareFiles, { timers, now: () => clock });
+      h.click('save-part');
+      expect(h.el<HTMLButtonElement>('save-part').disabled).toBe(true);
+      expect(h.el('save-track').classList.contains('is-waiting')).toBe(true);
+      expect(h.el('save-detail').textContent).toBe(
+        'Saving part 1 of 3. Files can take a few minutes; one ZIP is quicker there.',
+      );
+      expect(h.el('save-wait').textContent).toBe('Waiting 0:00');
+      clock = 75_000;
+      timers.advance(1000);
+      expect(h.el('save-wait').textContent).toBe('Waiting 1:15');
+
+      // A second tap asks for nothing: the browser would refuse it.
+      h.click('save-part');
+      expect(h.shareCalls).toHaveLength(1);
+
+      await share.finish('shared');
+      expect(h.el('save-wait').hidden).toBe(true);
+      expect(h.el('save-track').classList.contains('is-waiting')).toBe(false);
+      expect(h.el<HTMLButtonElement>('save-part').disabled).toBe(false);
+      expect(h.el('save-detail').textContent).toBe('1 of 3 parts saved · 3\u00a0frames to go');
+    });
+
+    it('leaves the rest of the app working', async () => {
+      const share = pendingShare();
+      const h = await withParts(share.shareFiles);
+      h.click('save-part');
+      h.click('save-close');
+      stepSecond(h);
+      h.click('grab-btn');
+      await tick();
+      await tick();
+      expect(h.app.store.count).toBe(6);
+
+      // The part still counts as saved once the phone is done with it.
+      expect(h.app.store.savedCount).toBe(0);
+      await share.finish('shared');
+      expect(h.app.store.savedCount).toBe(2);
+      expect(h.el('save-sheet').hidden).toBe(true);
+    });
+
+    it('can still save everything left as a ZIP, even if the share never finishes', async () => {
+      const share = pendingShare();
+      const h = await withParts(share.shareFiles);
+      h.click('save-part');
+      h.click('save-zip');
+      await vi.waitFor(() => expect(h.downloads).toHaveLength(1));
+      expect(await readZipNames(h.downloads[0]!.blob)).toHaveLength(5);
+      await share.finish('unsupported');
+      expect(h.downloads).toHaveLength(1);
+    });
+
+    it('offers the next export once the last is done, or as a download now', async () => {
+      const share = pendingShare();
+      const h = await withParts(share.shareFiles);
+      h.click('save-close');
+      const tiles = h.el('gallery').querySelectorAll<HTMLElement>('.tile');
+      tiles[0]!.click();
+      h.click('download-zip');
+      await tick();
+      expect(h.shareCalls).toHaveLength(1);
+      expect(h.el('save-sheet').hidden).toBe(true);
+
+      h.click('download-zip');
+      await tick();
+      expect(h.el('save-sheet').hidden).toBe(false);
+      expect(h.el('save-detail').textContent).toBe(
+        'Your phone is still saving the last frames. These can go next, or download them now.',
+      );
+      expect(h.el('save-part').textContent).toBe('Save 1\u00a0frame');
+      expect(document.activeElement).toBe(h.el('save-close'));
+
+      await share.finish('shared');
+      expect(h.el('save-detail').textContent).toBe('Ready to save.');
+      h.click('save-part');
+      expect(h.shareCalls).toHaveLength(2);
+      await share.finish('shared');
+      expect(h.el('save-sheet').hidden).toBe(true);
+      expect(h.el('toast').textContent).toBe('Shared 1 frame');
+    });
+
+    it('closes only itself on Escape when it is over the viewer', async () => {
+      const share = pendingShare();
+      const h = await withParts(share.shareFiles);
+      h.click('save-close');
+      h.el('gallery').querySelector<HTMLElement>('.tile__view')!.click();
+      h.click('viewer-save');
+      await tick();
+      h.click('viewer-save');
+      await tick();
+      expect(h.el('save-sheet').hidden).toBe(false);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      expect(h.el('save-sheet').hidden).toBe(true);
+      expect(h.el('viewer').hidden).toBe(false);
+      expect(document.activeElement).toBe(h.el('viewer-save'));
+    });
+
+    it('goes on to a download when sharing fails outright', async () => {
+      const h = await withParts(() => Promise.reject(new Error('boom')));
+      await tap(h, 'save-part');
+      expect(h.el('save-sheet').hidden).toBe(true);
+      expect(await readZipNames(h.downloads[0]!.blob)).toHaveLength(5);
+    });
   });
 
   it('goes straight to a ZIP where the browser cannot share files', async () => {

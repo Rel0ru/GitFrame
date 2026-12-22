@@ -252,7 +252,9 @@ export function createApp(deps: UiDeps): AppHandle {
     cancelBtn: must<HTMLButtonElement>(doc, 'cancel-btn'),
     saveSheet: must<HTMLElement>(doc, 'save-sheet'),
     saveTitle: must<HTMLElement>(doc, 'save-title'),
+    saveTrack: must<HTMLElement>(doc, 'save-track'),
     saveBar: must<HTMLElement>(doc, 'save-bar'),
+    saveWait: must<HTMLElement>(doc, 'save-wait'),
     saveDetail: must<HTMLElement>(doc, 'save-detail'),
     savePart: must<HTMLButtonElement>(doc, 'save-part'),
     saveZip: must<HTMLButtonElement>(doc, 'save-zip'),
@@ -2139,7 +2141,8 @@ export function createApp(deps: UiDeps): AppHandle {
   });
 
   on(doc, 'keydown', (event) => {
-    if (viewerId === null) return;
+    // The save sheet opens over the viewer; keys are its own then.
+    if (viewerId === null || saving) return;
     const key = (event as KeyboardEvent).key;
     if (key === 'Escape') closeViewer();
     else if (key === 'ArrowLeft') stepViewer(-1);
@@ -2217,14 +2220,19 @@ export function createApp(deps: UiDeps): AppHandle {
     // .zip isn't something iOS recognises as saveable to Photos.
     if (deps.shareFiles) {
       const parts = shareParts(items, deps.maxShareBytes);
-      if (parts.length === 1) {
-        const outcome = await shareItems(items);
-        if (outcome === 'shared') {
-          toast(items.length === 1 ? 'Shared 1 frame' : `Shared ${items.length} frames`);
-        }
-        if (outcome !== 'unsupported') return;
-      } else if (deps.canShareFiles?.(candidates(parts[0]!)) ?? true) {
+      // A browser takes no second share while one is pending: the sheet waits for it.
+      if (sharing || (parts.length > 1 && (deps.canShareFiles?.(candidates(parts[0]!)) ?? true))) {
         openSaveSheet(parts);
+        return;
+      }
+      if (parts.length === 1) {
+        share(items, (outcome) => {
+          if (outcome === 'shared') {
+            toast(items.length === 1 ? 'Shared 1 frame' : `Shared ${items.length} frames`);
+          } else if (outcome === 'unsupported') {
+            void track(() => downloadItems(items));
+          }
+        });
         return;
       }
       // No share sheet: on to the download below.
@@ -2236,10 +2244,28 @@ export function createApp(deps: UiDeps): AppHandle {
     return items.map(({ blob, filename }) => ({ blob, filename }));
   }
 
-  async function shareItems(items: readonly ExportItem[]): Promise<ShareOutcome> {
-    const outcome = (await deps.shareFiles?.(candidates(items))) ?? 'unsupported';
-    if (outcome === 'shared') store.markSaved(items.map((item) => item.id));
-    return outcome;
+  /**
+   * The share under way, if any, and when it began. It lasts until the phone
+   * has finished with the files, which for Files on iOS can be minutes after
+   * the user tapped Save there.
+   */
+  let sharing: { readonly done: Promise<void>; readonly since: number } | null = null;
+
+  /**
+   * Hand `items` to the share sheet, and call `then` once it is done with
+   * them. Kept out of `track`, so grabbing, extracting and downloading carry on
+   * while the phone is still saving.
+   */
+  function share(items: readonly ExportItem[], then: (outcome: ShareOutcome) => void): void {
+    const settle = (outcome: ShareOutcome): void => {
+      sharing = null;
+      if (outcome === 'shared') store.markSaved(items.map((item) => item.id));
+      then(outcome);
+      renderSaveSheet();
+    };
+    const asked = deps.shareFiles?.(candidates(items)) ?? Promise.resolve('unsupported' as const);
+    sharing = { since: now(), done: asked.then(settle, () => settle('unsupported')) };
+    renderSaveSheet();
   }
 
   /** Save a lone frame as an image, or several as one ZIP file. */
@@ -2306,6 +2332,7 @@ export function createApp(deps: UiDeps): AppHandle {
 
   /** The parts being saved, and how many of them already are; null while the sheet is closed. */
   let saving: { readonly parts: readonly ExportItem[][]; done: number } | null = null;
+  let waitTimer: unknown;
 
   function openSaveSheet(parts: readonly ExportItem[][]): void {
     saving = { parts, done: 0 };
@@ -2313,14 +2340,15 @@ export function createApp(deps: UiDeps): AppHandle {
     // A message still up from before would sit on top of the sheet's buttons.
     el.toast.hidden = true;
     el.saveSheet.hidden = false;
-    el.savePart.focus();
+    (sharing ? el.saveClose : el.savePart).focus();
   }
 
   function closeSaveSheet(): void {
     if (!saving) return;
     saving = null;
+    timers.clearTimeout(waitTimer);
     el.saveSheet.hidden = true;
-    el.downloadZip.focus();
+    (viewerId === null ? el.downloadZip : el.viewerSave).focus();
   }
 
   function renderSaveSheet(): void {
@@ -2330,51 +2358,72 @@ export function createApp(deps: UiDeps): AppHandle {
     const rest = parts.slice(done).flat();
     // A no-break space keeps the number and its noun on one line on a narrow phone.
     const count = (frames: number): string => `${frames}\u00a0${frames === 1 ? 'frame' : 'frames'}`;
-    el.saveTitle.textContent = `Save ${all.length} frames`;
-    el.saveDetail.textContent =
-      done === 0
-        ? `${formatBytes(all.reduce((sum, item) => sum + item.blob.size, 0))} is too much to share at once. ` +
-          `Save it in ${parts.length} parts, one tap each.`
-        : `${done} of ${parts.length} parts saved · ${count(rest.length)} to go`;
+    el.saveTitle.textContent = `Save ${count(all.length)}`;
+    el.savePart.textContent =
+      parts.length === 1
+        ? `Save ${count(all.length)}`
+        : `Save part ${done + 1} of ${parts.length} · ${count(parts[done]!.length)}`;
+    el.savePart.disabled = sharing !== null;
+    el.saveDetail.textContent = saveDetail(parts, done, count(rest.length));
     el.saveBar.style.width = `${Math.round((done / parts.length) * 100)}%`;
-    el.savePart.textContent = `Save part ${done + 1} of ${parts.length} · ${count(parts[done]!.length)}`;
-    el.saveZip.textContent = done === 0 ? 'Save as one ZIP file' : 'Save the rest as a ZIP file';
-    el.saveZip.hidden = rest.length < 2 || !fitsInOneZip(rest);
+    el.saveTrack.classList.toggle('is-waiting', sharing !== null);
+    el.saveZip.textContent =
+      rest.length === 1 ? 'Download it instead' : done === 0 ? 'Save as one ZIP file' : 'Save the rest as a ZIP file';
+    el.saveZip.hidden = rest.length > 1 && !fitsInOneZip(rest);
+    renderWait();
   }
 
-  async function saveNextPart(): Promise<void> {
+  function saveDetail(parts: readonly ExportItem[][], done: number, toGo: string): string {
+    if (sharing) {
+      return parts.length === 1
+        ? 'Your phone is still saving the last frames. These can go next, or download them now.'
+        : `Saving part ${done + 1} of ${parts.length}. Files can take a few minutes; one ZIP is quicker there.`;
+    }
+    if (parts.length === 1) return 'Ready to save.';
+    if (done > 0) return `${done} of ${parts.length} parts saved · ${toGo} to go`;
+    const bytes = parts.flat().reduce((sum, item) => sum + item.blob.size, 0);
+    return (
+      `${formatBytes(bytes)} is too much to share at once. For Photos, save it in ${parts.length} parts, ` +
+      'one tap each. For Files, one ZIP is quicker.'
+    );
+  }
+
+  /** How long the share has been going, counting up, so a slow one can't be taken for a frozen page. */
+  function renderWait(): void {
+    timers.clearTimeout(waitTimer);
+    el.saveWait.hidden = !sharing;
+    if (!sharing || !saving) return;
+    const seconds = Math.floor((now() - sharing.since) / 1000);
+    el.saveWait.textContent = `Waiting ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    waitTimer = timers.setTimeout(renderWait, 1000);
+  }
+
+  function saveNextPart(): void {
     const current = saving;
-    if (!current) return;
-    el.savePart.disabled = true;
-    el.saveZip.disabled = true;
-    let outcome: ShareOutcome;
-    try {
-      outcome = await shareItems(current.parts[current.done]!);
-    } finally {
-      el.savePart.disabled = false;
-      el.saveZip.disabled = false;
-      // Disabling it dropped the keyboard's place.
-      if (saving) el.savePart.focus();
-    }
-    // Backed out of the share sheet: the same part is still on offer.
-    if (outcome === 'cancelled') return;
-    if (outcome === 'unsupported') {
+    if (!current || sharing) return;
+    share(current.parts[current.done]!, (outcome) => {
+      // Closed, or gone to a ZIP, while the phone was saving.
+      if (saving !== current) return;
+      if (outcome === 'unsupported') {
+        closeSaveSheet();
+        void track(() => downloadItems(current.parts.slice(current.done).flat()));
+        return;
+      }
+      // Backed out of the share sheet: the same part is still on offer.
+      if (outcome === 'shared') current.done += 1;
+      if (current.done < current.parts.length) {
+        renderSaveSheet();
+        // Disabling the button dropped the keyboard's place.
+        el.savePart.focus();
+        return;
+      }
+      const total = current.parts.flat().length;
       closeSaveSheet();
-      await downloadItems(current.parts.slice(current.done).flat());
-      return;
-    }
-    current.done += 1;
-    if (current.done < current.parts.length) {
-      renderSaveSheet();
-      return;
-    }
-    closeSaveSheet();
-    toast(`Shared ${current.parts.flat().length} frames`);
+      toast(total === 1 ? 'Shared 1 frame' : `Shared ${total} frames`);
+    });
   }
 
-  on(el.savePart, 'click', () => {
-    void track(saveNextPart);
-  });
+  on(el.savePart, 'click', saveNextPart);
   on(el.saveZip, 'click', () => {
     if (!saving) return;
     const rest = saving.parts.slice(saving.done).flat();
@@ -2385,6 +2434,7 @@ export function createApp(deps: UiDeps): AppHandle {
   on(doc, 'keydown', (event) => {
     if ((event as KeyboardEvent).key === 'Escape') closeSaveSheet();
   });
+  cleanups.push(() => timers.clearTimeout(waitTimer));
 
   on(el.downloadZip, 'click', () => {
     void track(() => exportFrames());
@@ -2491,7 +2541,12 @@ export function createApp(deps: UiDeps): AppHandle {
   return {
     store,
     settings,
-    whenIdle: () => busy,
+    async whenIdle(): Promise<void> {
+      await busy;
+      await sharing?.done;
+      // A share the browser refused goes on as a download.
+      await busy;
+    },
     destroy(): void {
       abort?.abort();
       timers.clearTimeout(toastTimer);

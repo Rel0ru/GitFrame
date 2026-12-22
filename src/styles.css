@@ -1168,6 +1168,30 @@ main {
   transition: width 0.12s linear;
 }
 
+/* A share is under way: how long it takes is the phone's to say, so the bar
+   sweeps instead of filling. */
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(350%);
+  }
+}
+
+.overlay__track.is-waiting .overlay__bar {
+  display: none;
+}
+
+.overlay__track.is-waiting::after {
+  content: '';
+  display: block;
+  width: 30%;
+  height: 100%;
+  background: var(--accent);
+  animation: sweep 1.5s ease-in-out infinite;
+}
+
 .overlay__detail {
   margin: 0;
   color: var(--muted);
