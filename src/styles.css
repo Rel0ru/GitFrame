@@ -1124,13 +1124,17 @@ main {
   inset: 0;
   background: rgba(5, 8, 11, 0.86);
   display: flex;
-  align-items: center;
-  justify-content: center;
   padding: var(--pad);
+  /* A phone on its side is shorter than the save sheet. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 20;
 }
 
 .overlay__card {
+  /* Centred, but starting at the top when it is taller than the screen:
+     align-items: center would push its top out of reach. */
+  margin: auto;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 20px;

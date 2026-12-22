@@ -89,13 +89,18 @@ The mobile requirements drove most of the design:
   selection back off
 - Tap to select frames; Delete and Download stay at the bottom of the screen
   while you scroll the gallery. Save one as an image or many through the share
-  sheet (a ZIP where there is no share sheet)
+  sheet (a ZIP where there is no share sheet). More than 100 MB goes to the
+  share sheet in parts, a tap for each, or as one ZIP file if you'd rather
 - Runs offline once loaded — there is nothing to talk to
 
 ## Built for long runs on a phone
 
 - The gallery shows small thumbnails and keeps each tile in place between
-  updates; the full-size image is only decoded in the viewer.
+  updates; the full-size image is only decoded in the viewer, which gets the
+  frames either side ready so paging doesn't flash.
+- Saving hundreds of full-size frames doesn't need the memory to hold them all:
+  a ZIP refers to the frames instead of copying them, and the share sheet, which
+  loads everything it is given, gets at most about 100 MB at a time.
 - Dragging the scrubber keeps one seek in flight and jumps to the latest
   position when it lands, instead of queueing every position the thumb passed.
 - A batch run shows how long it has taken as it goes, and the last run's time

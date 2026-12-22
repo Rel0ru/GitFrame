@@ -4,6 +4,11 @@
  * Frames are already-compressed PNG/JPEG/WebP, so deflating them would burn
  * phone CPU for ~0% gain. Storing keeps the writer to a hundred lines with no
  * dependencies, and stays fast enough to run on the main thread between yields.
+ *
+ * The archive is assembled out of the frames' own blobs, never out of their
+ * bytes: each frame is read once, for its checksum, and let go before the next.
+ * Copying every frame into one array instead took several times the archive's
+ * size in memory, which is what got the tab killed on large exports.
  */
 
 const LOCAL_SIG = 0x04034b50;
@@ -11,15 +16,13 @@ const CENTRAL_SIG = 0x02014b50;
 const EOCD_SIG = 0x06054b50;
 const UTF8_FLAG = 0x0800;
 const VERSION = 20;
+/** Fixed part of each record, before the file name. */
+const LOCAL_BYTES = 30;
+const CENTRAL_BYTES = 46;
+const EOCD_BYTES = 22;
 
-/** ZIP stores 32-bit sizes; beyond this we would need Zip64. */
+/** ZIP stores 32-bit sizes and offsets; an archive this big or bigger would need Zip64. */
 export const MAX_ZIP_BYTES = 0xffffffff;
-
-export interface ZipEntry {
-  readonly name: string;
-  readonly data: Uint8Array;
-  readonly date?: Date;
-}
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -53,121 +56,123 @@ export function toDosDateTime(date: Date): { time: number; date: number } {
   return { time: time & 0xffff, date: dosDate & 0xffff };
 }
 
-class ByteWriter {
-  private readonly parts: Uint8Array[] = [];
-  private length = 0;
-
-  get offset(): number {
-    return this.length;
+/** Little-endian fields, as ZIP headers store them. */
+function record(
+  values: ReadonlyArray<readonly [size: 2 | 4, value: number]>,
+  name: Uint8Array = new Uint8Array(0),
+): Uint8Array<ArrayBuffer> {
+  const size = values.reduce((sum, [width]) => sum + width, 0);
+  const bytes = new Uint8Array(size + name.length);
+  const view = new DataView(bytes.buffer);
+  let cursor = 0;
+  for (const [width, value] of values) {
+    if (width === 2) view.setUint16(cursor, value & 0xffff, true);
+    else view.setUint32(cursor, value >>> 0, true);
+    cursor += width;
   }
-
-  push(bytes: Uint8Array): void {
-    this.parts.push(bytes);
-    this.length += bytes.length;
-  }
-
-  pushHeader(values: ReadonlyArray<readonly [size: 2 | 4, value: number]>): void {
-    const size = values.reduce((sum, [width]) => sum + width, 0);
-    const buffer = new Uint8Array(size);
-    const view = new DataView(buffer.buffer);
-    let cursor = 0;
-    for (const [width, value] of values) {
-      if (width === 2) {
-        view.setUint16(cursor, value & 0xffff, true);
-      } else {
-        view.setUint32(cursor, value >>> 0, true);
-      }
-      cursor += width;
-    }
-    this.push(buffer);
-  }
-
-  concat(): Uint8Array {
-    const out = new Uint8Array(this.length);
-    let cursor = 0;
-    for (const part of this.parts) {
-      out.set(part, cursor);
-      cursor += part.length;
-    }
-    return out;
-  }
+  bytes.set(name, size);
+  return bytes;
 }
 
 /**
- * Build a ZIP archive containing `entries`.
- * Throws if the result would exceed the 4 GB limit of the non-Zip64 format.
+ * Give a buffer's memory back now rather than at the next garbage collection,
+ * which on Safari comes late enough for a large export's frames to pile up.
+ * Moving the contents out to a buffer of no length is how to do that; browsers
+ * from before `transfer` (Safari 17.4, Chrome 114) wait for the collection.
  */
-export function buildZip(entries: readonly ZipEntry[]): Uint8Array {
+function freeBuffer(buffer: ArrayBuffer & { transfer?(length: number): ArrayBuffer }): void {
+  buffer.transfer?.(0);
+}
+
+/** How big an archive of these files comes out, headers included. */
+export function zipSize(files: ReadonlyArray<{ readonly name: string; readonly size: number }>): number {
   const encoder = new TextEncoder();
-  const body = new ByteWriter();
-  const central = new ByteWriter();
+  return files.reduce(
+    (sum, file) => sum + LOCAL_BYTES + CENTRAL_BYTES + 2 * encoder.encode(file.name).length + file.size,
+    EOCD_BYTES,
+  );
+}
 
-  const totalPayload = entries.reduce((sum, entry) => sum + entry.data.length, 0);
-  if (totalPayload > MAX_ZIP_BYTES) {
-    throw new RangeError('Archive too large for ZIP format — export in smaller batches.');
+/** Whether these files fit in one archive. */
+export function fitsInZip(files: ReadonlyArray<{ readonly name: string; readonly size: number }>): boolean {
+  return zipSize(files) < MAX_ZIP_BYTES;
+}
+
+/** Builds an archive one file at a time. */
+export class ZipWriter {
+  private readonly encoder = new TextEncoder();
+  private readonly body: BlobPart[] = [];
+  private readonly central: Uint8Array<ArrayBuffer>[] = [];
+  private offset = 0;
+
+  /** Add a file. Its bytes are read here, for the checksum, and not kept. */
+  async add(name: string, file: Blob, modified: Date = new Date()): Promise<void> {
+    const bytes = await file.arrayBuffer();
+    const crc = crc32(new Uint8Array(bytes));
+    freeBuffer(bytes);
+    const nameBytes = this.encoder.encode(name);
+    const { time, date } = toDosDateTime(modified);
+
+    const local = record(
+      [
+        [4, LOCAL_SIG],
+        [2, VERSION],
+        [2, UTF8_FLAG],
+        [2, 0],
+        [2, time],
+        [2, date],
+        [4, crc],
+        [4, file.size],
+        [4, file.size],
+        [2, nameBytes.length],
+        [2, 0],
+      ],
+      nameBytes,
+    );
+    this.central.push(
+      record(
+        [
+          [4, CENTRAL_SIG],
+          [2, VERSION],
+          [2, VERSION],
+          [2, UTF8_FLAG],
+          [2, 0],
+          [2, time],
+          [2, date],
+          [4, crc],
+          [4, file.size],
+          [4, file.size],
+          [2, nameBytes.length],
+          [2, 0],
+          [2, 0],
+          [2, 0],
+          [2, 0],
+          [4, 0],
+          [4, this.offset],
+        ],
+        nameBytes,
+      ),
+    );
+    this.body.push(local, file);
+    this.offset += local.length + file.size;
   }
 
-  for (const entry of entries) {
-    const nameBytes = encoder.encode(entry.name);
-    const crc = crc32(entry.data);
-    const size = entry.data.length;
-    const { time, date } = toDosDateTime(entry.date ?? new Date());
-    const localOffset = body.offset;
-
-    body.pushHeader([
-      [4, LOCAL_SIG],
-      [2, VERSION],
-      [2, UTF8_FLAG],
+  /** The finished archive: a blob that refers to the files' blobs rather than copying them. */
+  finish(): Blob {
+    const centralBytes = this.central.reduce((sum, entry) => sum + entry.length, 0);
+    if (this.offset + centralBytes + EOCD_BYTES >= MAX_ZIP_BYTES) {
+      throw new RangeError('Too big for one ZIP file (4 GB at most)');
+    }
+    const end = record([
+      [4, EOCD_SIG],
       [2, 0],
-      [2, time],
-      [2, date],
-      [4, crc],
-      [4, size],
-      [4, size],
-      [2, nameBytes.length],
+      [2, 0],
+      [2, this.central.length],
+      [2, this.central.length],
+      [4, centralBytes],
+      [4, this.offset],
       [2, 0],
     ]);
-    body.push(nameBytes);
-    body.push(entry.data);
-
-    central.pushHeader([
-      [4, CENTRAL_SIG],
-      [2, VERSION],
-      [2, VERSION],
-      [2, UTF8_FLAG],
-      [2, 0],
-      [2, time],
-      [2, date],
-      [4, crc],
-      [4, size],
-      [4, size],
-      [2, nameBytes.length],
-      [2, 0],
-      [2, 0],
-      [2, 0],
-      [2, 0],
-      [4, 0],
-      [4, localOffset],
-    ]);
-    central.push(nameBytes);
+    return new Blob([...this.body, ...this.central, end], { type: 'application/zip' });
   }
-
-  const centralOffset = body.offset;
-  const centralBytes = central.concat();
-
-  const out = new ByteWriter();
-  out.push(body.concat());
-  out.push(centralBytes);
-  out.pushHeader([
-    [4, EOCD_SIG],
-    [2, 0],
-    [2, 0],
-    [2, entries.length],
-    [2, entries.length],
-    [4, centralBytes.length],
-    [4, centralOffset],
-    [2, 0],
-  ]);
-
-  return out.concat();
 }

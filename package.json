@@ -6,7 +6,7 @@
   "description": "Mobile-first video frame extractor that runs entirely in the browser.",
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.22.2"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -24,7 +24,7 @@
     "@vitest/coverage-v8": "^5.1.0",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
-    "jsdom": "^26.1.0",
+    "jsdom": "^31.3.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.0",

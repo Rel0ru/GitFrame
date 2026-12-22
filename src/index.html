@@ -363,6 +363,20 @@
       </div>
     </div>
 
+    <!-- An export too big for one share sheet, saved a part at a time -->
+    <div class="overlay" id="save-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="save-title">
+      <div class="overlay__card">
+        <p class="overlay__label" id="save-title"></p>
+        <p class="overlay__detail" id="save-detail" aria-live="polite"></p>
+        <div class="overlay__track">
+          <div class="overlay__bar" id="save-bar"></div>
+        </div>
+        <button type="button" class="btn btn--accent btn--jumbo" id="save-part"></button>
+        <button type="button" class="btn" id="save-zip"></button>
+        <button type="button" class="btn btn--ghost" id="save-close">Close</button>
+      </div>
+    </div>
+
     <!-- Full-screen look at one frame. Pinch-zoom works here as it does anywhere on the page. -->
     <div class="viewer" id="viewer" hidden role="dialog" aria-modal="true" aria-labelledby="viewer-title">
       <div class="viewer__bar">

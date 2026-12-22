@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { bootstrap, downloadBlob, keepAwake, shareFiles } from '../src/app/main.js';
+import { bootstrap, canShareFiles, downloadBlob, keepAwake, shareFiles } from '../src/app/main.js';
 import { mountMarkup, patchVideo } from './helpers/dom.js';
 
 const originalCreate = URL.createObjectURL;
@@ -138,6 +138,22 @@ describe('shareFiles', () => {
       Promise.reject(new DOMException('The user aborted a request.', 'AbortError')),
     );
     await expect(shareFiles([candidate])).resolves.toBe('cancelled');
+  });
+
+  it('does not take a file Safari could not read for the user backing out', async () => {
+    (navigator as unknown as { canShare: unknown }).canShare = vi.fn(() => true);
+    (navigator as unknown as { share: unknown }).share = vi.fn(() =>
+      Promise.reject(new DOMException('Abort due to error while reading files.', 'AbortError')),
+    );
+    await expect(shareFiles([candidate])).resolves.toBe('unsupported');
+  });
+
+  it('can say whether files could be shared without opening the share sheet', () => {
+    expect(canShareFiles([candidate])).toBe(false);
+    (navigator as unknown as { canShare: unknown }).canShare = vi.fn(() => true);
+    (navigator as unknown as { share: unknown }).share = vi.fn();
+    expect(canShareFiles([candidate])).toBe(true);
+    expect(navigator.share).not.toHaveBeenCalled();
   });
 
   it('treats any other share failure as unsupported so the caller can fall back', async () => {

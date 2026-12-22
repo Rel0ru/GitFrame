@@ -24,6 +24,7 @@ import {
   type Settings,
   createSettings,
 } from '../lib/settings.js';
+import { shareParts } from '../lib/share.js';
 import { bySharpness } from '../lib/sharpness.js';
 import { FrameStore, type Frame } from '../lib/store.js';
 import { TapTracker } from '../lib/taps.js';
@@ -43,7 +44,7 @@ import {
   stepWholeFps,
   tableTimeline,
 } from '../lib/time.js';
-import { buildZip, type ZipEntry } from '../lib/zip.js';
+import { ZipWriter, fitsInZip } from '../lib/zip.js';
 import {
   type CanvasLike,
   type TimerLike,
@@ -77,6 +78,12 @@ type SkipFrames = 3 | 6;
 const THUMB_MAX_EDGE = 512;
 /** How long "Delete all frames" stays armed for its confirming second tap. */
 const CLEAR_CONFIRM_MS = 4000;
+/**
+ * Most pixels a frame may have for its neighbours in the viewer to be decoded
+ * ahead of time. Decoded, a frame takes four bytes a pixel, so three 4K frames
+ * are about 100 MB; past that size the next one is decoded when it is asked for.
+ */
+const PRELOAD_MAX_PIXELS = 9_000_000;
 /** A horizontal drag at least this long, in CSS px, turns the viewer's page or steps the video a frame. */
 const SWIPE_MIN_PX = 48;
 /** How long a deleted frame can be brought back. */
@@ -121,6 +128,10 @@ export interface UiDeps {
    * 'unsupported', export falls back to a direct/zip download.
    */
   readonly shareFiles?: (files: readonly ShareCandidate[]) => Promise<ShareOutcome>;
+  /** Whether `shareFiles` could take these files, without showing anything. Assumed so when omitted. */
+  readonly canShareFiles?: (files: readonly ShareCandidate[]) => boolean;
+  /** Most bytes to give the share sheet at once; defaults to `MAX_SHARE_BYTES` in lib/share.ts. */
+  readonly maxShareBytes?: number;
   /**
    * Keep the screen on for the length of a batch run; resolves to a release
    * function, or null where the platform has no way to. A phone that
@@ -239,6 +250,13 @@ export function createApp(deps: UiDeps): AppHandle {
     progressLabel: must<HTMLElement>(doc, 'progress-label'),
     progressDetail: must<HTMLElement>(doc, 'progress-detail'),
     cancelBtn: must<HTMLButtonElement>(doc, 'cancel-btn'),
+    saveSheet: must<HTMLElement>(doc, 'save-sheet'),
+    saveTitle: must<HTMLElement>(doc, 'save-title'),
+    saveBar: must<HTMLElement>(doc, 'save-bar'),
+    saveDetail: must<HTMLElement>(doc, 'save-detail'),
+    savePart: must<HTMLButtonElement>(doc, 'save-part'),
+    saveZip: must<HTMLButtonElement>(doc, 'save-zip'),
+    saveClose: must<HTMLButtonElement>(doc, 'save-close'),
     toast: must<HTMLElement>(doc, 'toast'),
     viewer: must<HTMLElement>(doc, 'viewer'),
     viewerTitle: must<HTMLElement>(doc, 'viewer-title'),
@@ -1388,8 +1406,8 @@ export function createApp(deps: UiDeps): AppHandle {
     const playhead = video.currentTime;
     const at = positionAt(timeline(), playhead);
     el.grabBtn.disabled = true;
+    const renderer = makeRenderer(settings.maxEdge, THUMB_MAX_EDGE);
     try {
-      const renderer = makeRenderer(settings.maxEdge, THUMB_MAX_EDGE);
       const { blob, size, sharpness, thumb } = await renderer.render(video);
       const added = store.add(
         toFrame(playhead, at, blob, size.width, size.height, candidate.signature, sharpness, thumb),
@@ -1398,6 +1416,7 @@ export function createApp(deps: UiDeps): AppHandle {
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not grab that frame');
     } finally {
+      renderer.release?.();
       el.grabBtn.disabled = false;
     }
   }
@@ -1473,9 +1492,9 @@ export function createApp(deps: UiDeps): AppHandle {
     let heldMs = 0;
     const elapsedMs = (): number => now() - startedAt - heldMs;
     let releaseWake = await acquireWake();
+    const renderer = makeRenderer(settings.maxEdge, THUMB_MAX_EDGE);
 
     try {
-      const renderer = makeRenderer(settings.maxEdge, THUMB_MAX_EDGE);
       const pending: Frame[] = [];
       const result = await extractFrames({
         video,
@@ -1542,6 +1561,7 @@ export function createApp(deps: UiDeps): AppHandle {
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Extraction failed');
     } finally {
+      renderer.release?.();
       releaseWake?.();
       abort = null;
       closeOverlay();
@@ -1936,16 +1956,94 @@ export function createApp(deps: UiDeps): AppHandle {
 
   /** The frame the viewer is showing; null while it is closed. */
   let viewerId: string | null = null;
-  /** Object URL of the full-size image on show. Tiles only ever hold thumbnails. */
-  let viewerUrl: string | null = null;
 
-  function releaseViewerImage(): void {
-    if (viewerUrl) {
-      deps.revokeObjectURL(viewerUrl);
-      viewerUrl = null;
+  /** A frame's full-size image. Tiles only ever hold thumbnails. */
+  interface ViewerPicture {
+    readonly url: string;
+    readonly img: HTMLImageElement;
+    /** Loaded and decoded, so putting it on the page paints it at once. */
+    ready: boolean;
+  }
+
+  /** By frame id: the picture on show, the one wanted, and the ones either side of it. */
+  const pictures = new Map<string, ViewerPicture>();
+  /** The image on the page: the last picture that was ready, or an empty one while the viewer is closed. */
+  let viewerImg = el.viewerImg;
+
+  /**
+   * The full-size picture of a frame, loading and decoding away from the page
+   * until it is ready. Giving the image on the page a new source instead would
+   * leave it blank for as long as that takes, a black flash on every step.
+   */
+  function preparePicture(frame: Frame): ViewerPicture {
+    const known = pictures.get(frame.id);
+    if (known) return known;
+    const img = doc.createElement('img');
+    img.className = 'viewer__img';
+    img.alt = '';
+    // Painted together with the change that puts it on the page, never after it.
+    img.decoding = 'sync';
+    img.dataset.id = frame.id;
+    const picture: ViewerPicture = { url: deps.createObjectURL(frame.blob), img, ready: false };
+    pictures.set(frame.id, picture);
+    img.src = picture.url;
+    if (typeof img.decode !== 'function') {
+      picture.ready = true;
+      return picture;
     }
-    el.viewerImg.removeAttribute('src');
-    delete el.viewerImg.dataset.id;
+    // One that won't decode is shown all the same, rather than leaving the last frame up.
+    const done = (): void => {
+      picture.ready = true;
+      if (pictures.get(frame.id) === picture && viewerId === frame.id) renderPicture();
+    };
+    img.decode().then(done, done);
+    return picture;
+  }
+
+  /** Let go of every picture but these and the one on the page. */
+  function releasePictures(keep: ReadonlySet<string> = new Set()): void {
+    for (const [id, picture] of [...pictures]) {
+      if (keep.has(id) || picture.img === viewerImg) continue;
+      pictures.delete(id);
+      picture.img.removeAttribute('src');
+      deps.revokeObjectURL(picture.url);
+    }
+  }
+
+  function putOnPage(img: HTMLImageElement): void {
+    if (img === viewerImg) return;
+    viewerImg.removeAttribute('id');
+    img.id = 'viewer-img';
+    viewerImg.replaceWith(img);
+    viewerImg = img;
+  }
+
+  /**
+   * Show the viewer's frame once its picture is ready; until then the last one
+   * stays up. Then get the frames either side ready, so a step shows at once.
+   */
+  function renderPicture(): void {
+    const shown = viewerFrame();
+    if (!shown) return;
+    const picture = preparePicture(shown.frame);
+    const keep = new Set([shown.frame.id]);
+    if (picture.ready) {
+      putOnPage(picture.img);
+      for (const beside of [shown.frames[shown.index + 1], shown.frames[shown.index - 1]]) {
+        if (!beside || beside.width * beside.height > PRELOAD_MAX_PIXELS) continue;
+        keep.add(beside.id);
+        preparePicture(beside);
+      }
+    }
+    releasePictures(keep);
+  }
+
+  function clearViewerImage(): void {
+    const empty = doc.createElement('img');
+    empty.className = 'viewer__img';
+    empty.alt = '';
+    putOnPage(empty);
+    releasePictures();
   }
 
   function viewerFrame(): { frame: Frame; index: number; frames: readonly Frame[] } | null {
@@ -1965,12 +2063,7 @@ export function createApp(deps: UiDeps): AppHandle {
     }
     const { frame, index, frames } = shown;
 
-    if (el.viewerImg.dataset.id !== frame.id) {
-      releaseViewerImage();
-      viewerUrl = deps.createObjectURL(frame.blob);
-      el.viewerImg.src = viewerUrl;
-      el.viewerImg.dataset.id = frame.id;
-    }
+    renderPicture();
 
     el.viewerTitle.textContent = `${formatTimecode(frame.frameTime)} · frame ${frame.frameIndex + 1} / ${frame.frameCount}`;
     const sharpness = frame.sharpness === null ? '' : ` · sharpness ${frame.sharpness}`;
@@ -2000,7 +2093,7 @@ export function createApp(deps: UiDeps): AppHandle {
     viewerId = null;
     el.viewer.hidden = true;
     doc.body.classList.remove('is-locked');
-    releaseViewerImage();
+    clearViewerImage();
     const opener = id === null ? null : tiles.get(id)?.item.querySelector<HTMLElement>('.tile__view');
     opener?.focus();
   }
@@ -2100,74 +2193,101 @@ export function createApp(deps: UiDeps): AppHandle {
   /* Export                                                            */
   /* ---------------------------------------------------------------- */
 
+  /** A frame on its way out of the app, under the name it is saved as. */
+  interface ExportItem extends ShareCandidate {
+    readonly id: string;
+    readonly source: string;
+  }
+
   async function exportFrames(frames: readonly Frame[] = store.exportSet): Promise<void> {
     if (frames.length === 0) {
       toast('No frames to download');
       return;
     }
+    const items: ExportItem[] = frames.map((frame, index) => ({
+      id: frame.id,
+      source: frame.source,
+      blob: frame.blob,
+      filename: exportNameFor(frame, index, frames.length),
+    }));
 
     // Try the OS share sheet first — on iOS this is what puts a single image
     // one tap from Photos, and a whole batch behind "Save N Images" instead of
     // landing silently in Files. Zipping would only get in the way here: a
     // .zip isn't something iOS recognises as saveable to Photos.
     if (deps.shareFiles) {
-      const outcome = await deps.shareFiles(
-        frames.map((frame, index) => ({
-          blob: frame.blob,
-          filename: exportNameFor(frame, index, frames.length),
-        })),
-      );
-      if (outcome === 'shared') {
-        store.markSaved(frames.map((frame) => frame.id));
-        toast(frames.length === 1 ? 'Shared 1 frame' : `Shared ${frames.length} frames`);
+      const parts = shareParts(items, deps.maxShareBytes);
+      if (parts.length === 1) {
+        const outcome = await shareItems(items);
+        if (outcome === 'shared') {
+          toast(items.length === 1 ? 'Shared 1 frame' : `Shared ${items.length} frames`);
+        }
+        if (outcome !== 'unsupported') return;
+      } else if (deps.canShareFiles?.(candidates(parts[0]!)) ?? true) {
+        openSaveSheet(parts);
         return;
       }
-      if (outcome === 'cancelled') return;
-      // 'unsupported' falls through to the download path below.
+      // No share sheet: on to the download below.
     }
+    await downloadItems(items);
+  }
 
-    if (frames.length === 1) {
-      const only = frames[0]!;
-      deps.triggerDownload(only.blob, exportNameFor(only, 0, 1));
+  function candidates(items: readonly ExportItem[]): ShareCandidate[] {
+    return items.map(({ blob, filename }) => ({ blob, filename }));
+  }
+
+  async function shareItems(items: readonly ExportItem[]): Promise<ShareOutcome> {
+    const outcome = (await deps.shareFiles?.(candidates(items))) ?? 'unsupported';
+    if (outcome === 'shared') store.markSaved(items.map((item) => item.id));
+    return outcome;
+  }
+
+  /** Save a lone frame as an image, or several as one ZIP file. */
+  async function downloadItems(items: readonly ExportItem[]): Promise<void> {
+    if (items.length === 1) {
+      const only = items[0]!;
+      deps.triggerDownload(only.blob, only.filename);
       store.markSaved([only.id]);
       toast('Saved 1 frame');
+      return;
+    }
+    if (!fitsInOneZip(items)) {
+      toast('Too big for one ZIP file (4 GB at most). Select fewer frames.');
       return;
     }
 
     abort = new AbortController();
     openOverlay('Packaging…');
-    setProgress(0, frames.length);
+    setProgress(0, items.length);
     el.downloadZip.disabled = true;
 
     try {
-      const entries: ZipEntry[] = [];
+      const zip = new ZipWriter();
       const taken = new Set<string>();
       const yieldToUi = deps.yieldToUi ?? (() => new Promise<void>((r) => setTimeout(r, 0)));
 
-      for (let index = 0; index < frames.length; index += 1) {
+      for (let index = 0; index < items.length; index += 1) {
         if (abort.signal.aborted) {
           toast('Download cancelled');
           return;
         }
-        const frame = frames[index]!;
-        const buffer = await frame.blob.arrayBuffer();
-        const name = uniqueName(exportNameFor(frame, index, frames.length), taken);
+        const item = items[index]!;
+        const name = uniqueName(item.filename, taken);
         taken.add(name);
-        entries.push({ name, data: new Uint8Array(buffer) });
-        setProgress(index + 1, frames.length);
+        await zip.add(name, item.blob);
+        setProgress(index + 1, items.length);
         // Reading a few hundred blobs back-to-back is what would otherwise
         // lock the screen; yielding keeps the cancel button alive.
         await yieldToUi();
       }
 
-      const zip = buildZip(entries);
-      const blob = new Blob([zip as unknown as BlobPart], { type: 'application/zip' });
+      const blob = zip.finish();
       // Named after the video when every frame came from one; frames from
       // several videos get a neutral name rather than one of theirs.
-      const sources = new Set(frames.map((frame) => frame.source));
+      const sources = new Set(items.map((item) => item.source));
       deps.triggerDownload(blob, zipFileName(sources.size === 1 ? [...sources][0]! : 'GitFrame'));
-      store.markSaved(frames.map((frame) => frame.id));
-      toast(`Saved ${entries.length} frames · ${formatBytes(blob.size)}`);
+      store.markSaved(items.map((item) => item.id));
+      toast(`Saved ${items.length} frames · ${formatBytes(blob.size)}`);
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not build the download');
     } finally {
@@ -2176,6 +2296,95 @@ export function createApp(deps: UiDeps): AppHandle {
       el.downloadZip.disabled = false;
     }
   }
+
+  function fitsInOneZip(items: readonly ExportItem[]): boolean {
+    return fitsInZip(items.map((item) => ({ name: item.filename, size: item.blob.size })));
+  }
+
+  /* An export too big for one share sheet: a part at a time, a tap for each,
+     since a browser opens the share sheet only from a tap. */
+
+  /** The parts being saved, and how many of them already are; null while the sheet is closed. */
+  let saving: { readonly parts: readonly ExportItem[][]; done: number } | null = null;
+
+  function openSaveSheet(parts: readonly ExportItem[][]): void {
+    saving = { parts, done: 0 };
+    renderSaveSheet();
+    // A message still up from before would sit on top of the sheet's buttons.
+    el.toast.hidden = true;
+    el.saveSheet.hidden = false;
+    el.savePart.focus();
+  }
+
+  function closeSaveSheet(): void {
+    if (!saving) return;
+    saving = null;
+    el.saveSheet.hidden = true;
+    el.downloadZip.focus();
+  }
+
+  function renderSaveSheet(): void {
+    if (!saving) return;
+    const { parts, done } = saving;
+    const all = parts.flat();
+    const rest = parts.slice(done).flat();
+    // A no-break space keeps the number and its noun on one line on a narrow phone.
+    const count = (frames: number): string => `${frames}\u00a0${frames === 1 ? 'frame' : 'frames'}`;
+    el.saveTitle.textContent = `Save ${all.length} frames`;
+    el.saveDetail.textContent =
+      done === 0
+        ? `${formatBytes(all.reduce((sum, item) => sum + item.blob.size, 0))} is too much to share at once. ` +
+          `Save it in ${parts.length} parts, one tap each.`
+        : `${done} of ${parts.length} parts saved · ${count(rest.length)} to go`;
+    el.saveBar.style.width = `${Math.round((done / parts.length) * 100)}%`;
+    el.savePart.textContent = `Save part ${done + 1} of ${parts.length} · ${count(parts[done]!.length)}`;
+    el.saveZip.textContent = done === 0 ? 'Save as one ZIP file' : 'Save the rest as a ZIP file';
+    el.saveZip.hidden = rest.length < 2 || !fitsInOneZip(rest);
+  }
+
+  async function saveNextPart(): Promise<void> {
+    const current = saving;
+    if (!current) return;
+    el.savePart.disabled = true;
+    el.saveZip.disabled = true;
+    let outcome: ShareOutcome;
+    try {
+      outcome = await shareItems(current.parts[current.done]!);
+    } finally {
+      el.savePart.disabled = false;
+      el.saveZip.disabled = false;
+      // Disabling it dropped the keyboard's place.
+      if (saving) el.savePart.focus();
+    }
+    // Backed out of the share sheet: the same part is still on offer.
+    if (outcome === 'cancelled') return;
+    if (outcome === 'unsupported') {
+      closeSaveSheet();
+      await downloadItems(current.parts.slice(current.done).flat());
+      return;
+    }
+    current.done += 1;
+    if (current.done < current.parts.length) {
+      renderSaveSheet();
+      return;
+    }
+    closeSaveSheet();
+    toast(`Shared ${current.parts.flat().length} frames`);
+  }
+
+  on(el.savePart, 'click', () => {
+    void track(saveNextPart);
+  });
+  on(el.saveZip, 'click', () => {
+    if (!saving) return;
+    const rest = saving.parts.slice(saving.done).flat();
+    closeSaveSheet();
+    void track(() => downloadItems(rest));
+  });
+  on(el.saveClose, 'click', closeSaveSheet);
+  on(doc, 'keydown', (event) => {
+    if ((event as KeyboardEvent).key === 'Escape') closeSaveSheet();
+  });
 
   on(el.downloadZip, 'click', () => {
     void track(() => exportFrames());
@@ -2285,9 +2494,9 @@ export function createApp(deps: UiDeps): AppHandle {
     whenIdle: () => busy,
     destroy(): void {
       abort?.abort();
-        timers.clearTimeout(toastTimer);
+      timers.clearTimeout(toastTimer);
       timers.clearTimeout(clearTimer);
-      releaseViewerImage();
+      clearViewerImage();
       releaseSource();
       finishUndo();
       store.clear();

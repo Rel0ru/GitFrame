@@ -316,6 +316,8 @@ export interface FrameRenderer {
    * still being finished. Optional, so a renderer can offer only `render`.
    */
   capture?(video: VideoLike): () => Promise<RenderResult>;
+  /** Give the canvases' memory back now, once the last frame is finished. */
+  release?(): void;
 }
 
 export interface RendererOptions {
@@ -475,6 +477,15 @@ export function createCanvasRenderer(options: RendererOptions): FrameRenderer {
   return {
     capture,
     render: async (video) => capture(video)(),
+    // A 4K canvas is 33 MB, and one that is merely dropped keeps it until the
+    // browser next collects garbage; one sized to nothing lets go at once.
+    release: () => {
+      for (const each of [canvas, analysisCanvas, thumbCanvas]) {
+        if (!each) continue;
+        each.width = 0;
+        each.height = 0;
+      }
+    },
   };
 }
 

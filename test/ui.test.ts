@@ -72,6 +72,8 @@ function setup(
     keepAwake?: UiDeps['keepAwake'];
     now?: UiDeps['now'];
     yieldToUi?: UiDeps['yieldToUi'];
+    canShareFiles?: UiDeps['canShareFiles'];
+    maxShareBytes?: number;
   } = {},
 ): Harness {
   mountMarkup(document);
@@ -98,6 +100,8 @@ function setup(
     ...(options.timers ? { timers: options.timers } : {}),
     ...(options.readFrameTiming ? { readFrameTiming: options.readFrameTiming } : {}),
     ...(options.keepAwake ? { keepAwake: options.keepAwake } : {}),
+    ...(options.canShareFiles ? { canShareFiles: options.canShareFiles } : {}),
+    ...(options.maxShareBytes ? { maxShareBytes: options.maxShareBytes } : {}),
     ...(options.shareFiles
       ? {
           shareFiles: (files: readonly ShareCandidate[]) => {
@@ -2628,12 +2632,16 @@ describe('frame viewer', () => {
     open(h, 0);
     expect(h.el<HTMLButtonElement>('viewer-prev').disabled).toBe(true);
     const first = h.el<HTMLImageElement>('viewer-img').src;
+    const firstImg = h.el<HTMLImageElement>('viewer-img');
 
     h.click('viewer-next');
     expect(h.el('viewer-title').textContent).toBe('0:02.000 · frame 61 / 300');
     expect(h.el('viewer-meta').textContent).toMatch(/^2 of 3 in the gallery · /);
-    expect(h.revoked).toContain(first);
+    expect(h.el('viewer-img')).not.toBe(firstImg);
+    // One step away it is kept for stepping back; two steps away it is let go.
+    expect(h.revoked).not.toContain(first);
     h.click('viewer-next');
+    expect(h.revoked).toContain(first);
     expect(h.el('viewer-title').textContent).toBe('0:03.000 · frame 91 / 300');
     expect(h.el<HTMLButtonElement>('viewer-next').disabled).toBe(true);
     h.click('viewer-prev');
@@ -2838,6 +2846,103 @@ describe('frame viewer', () => {
     expect(h.app.store.count).toBe(2);
     expect(h.app.store.selectedCount).toBe(0);
     expect(h.downloads).toHaveLength(0);
+  });
+
+  describe('full-size pictures that take time to decode', () => {
+    /** Decodes under way, by image source, finished when the test says so. */
+    let decoding: Map<string, { finish: () => void; fail: () => void }>;
+
+    beforeEach(() => {
+      decoding = new Map();
+      Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+        configurable: true,
+        value(this: HTMLImageElement) {
+          return new Promise<void>((resolve, reject) => {
+            decoding.set(this.src, { finish: resolve, fail: () => reject(new Error('cannot decode')) });
+          });
+        },
+      });
+    });
+    afterEach(() => {
+      delete (HTMLImageElement.prototype as unknown as { decode?: unknown }).decode;
+    });
+
+    const shownId = (h: Harness): string | undefined => h.el('viewer-img').dataset.id;
+    const idAt = (h: Harness, index: number): string => h.app.store.all[index]!.id;
+    async function finishAll(): Promise<void> {
+      for (const each of decoding.values()) each.finish();
+      decoding.clear();
+      await tick();
+    }
+
+    it('keeps the last picture up until the next one can be painted, so nothing flashes', async () => {
+      const h = await withFrames(4);
+      open(h, 0);
+      await finishAll();
+      expect(shownId(h)).toBe(idAt(h, 0));
+
+      // Two steps at once: the second lands on a picture that isn't ready.
+      h.click('viewer-next');
+      h.click('viewer-next');
+      expect(h.el('viewer-meta').textContent).toMatch(/^3 of 4 in the gallery/);
+      expect(h.el<HTMLImageElement>('viewer-img').hasAttribute('src')).toBe(true);
+      expect(shownId(h)).not.toBe(idAt(h, 2));
+
+      await finishAll();
+      expect(shownId(h)).toBe(idAt(h, 2));
+      expect(document.querySelectorAll('.viewer__img')).toHaveLength(1);
+    });
+
+    it('gets the frames either side ready, so a step shows at once', async () => {
+      const h = await withFrames(3);
+      open(h, 1);
+      // The frame asked for comes first, then its neighbours.
+      expect(decoding.size).toBe(1);
+      await finishAll();
+      expect(decoding.size).toBe(2);
+      await finishAll();
+
+      h.click('viewer-next');
+      expect(shownId(h)).toBe(idAt(h, 2));
+      h.click('viewer-prev');
+      h.click('viewer-prev');
+      expect(shownId(h)).toBe(idAt(h, 1));
+    });
+
+    it('decodes very large frames only when they are asked for', async () => {
+      const h = setup({ duration: 10 });
+      await h.loadVideo();
+      h.media.setSize(7680, 4320);
+      for (let i = 0; i < 2; i += 1) {
+        stepSecond(h);
+        h.click('grab-btn');
+        await h.app.whenIdle();
+      }
+      open(h, 0);
+      await finishAll();
+      expect(shownId(h)).toBe(idAt(h, 0));
+      expect(decoding.size).toBe(0);
+    });
+
+    it('shows a picture that fails to decode rather than leaving the last frame up', async () => {
+      const h = await withFrames(2);
+      open(h, 0);
+      for (const each of decoding.values()) each.fail();
+      await tick();
+      expect(shownId(h)).toBe(idAt(h, 0));
+    });
+
+    it('lets go of everything when closed part-way through a decode', async () => {
+      const h = await withFrames(3);
+      open(h, 0);
+      await finishAll();
+      const under = [...decoding.keys()];
+      expect(under).toHaveLength(1);
+      h.click('viewer-close');
+      expect(h.revoked).toEqual(expect.arrayContaining(under));
+      await finishAll();
+      expect(h.el<HTMLImageElement>('viewer-img').hasAttribute('src')).toBe(false);
+    });
   });
 
   it('releases the image on teardown', async () => {
@@ -3228,6 +3333,151 @@ describe('export via the share sheet', () => {
     resolveShare('shared');
     await h.app.whenIdle();
     expect(h.el('progress-overlay').hidden).toBe(true);
+  });
+});
+
+describe('an export too big for one share sheet', () => {
+  /** Five 8-byte frames, two to a share sheet: three parts. */
+  async function withParts(
+    shareFiles: (files: readonly ShareCandidate[]) => Promise<ShareOutcome>,
+    options: Parameters<typeof setup>[0] = {},
+  ): Promise<Harness> {
+    const h = setup({ duration: 10, shareFiles, maxShareBytes: 16, ...options });
+    await h.loadVideo();
+    for (let i = 0; i < 5; i += 1) {
+      stepSecond(h);
+      h.click('grab-btn');
+      await h.app.whenIdle();
+    }
+    h.click('download-zip');
+    await h.app.whenIdle();
+    return h;
+  }
+
+  async function tap(h: Harness, id: string): Promise<void> {
+    h.click(id);
+    await h.app.whenIdle();
+  }
+
+  it('offers the export in parts instead of handing it all over at once', async () => {
+    const h = await withParts(() => Promise.resolve('shared'));
+    expect(h.shareCalls).toHaveLength(0);
+    expect(h.el('save-sheet').hidden).toBe(false);
+    expect(h.el('save-title').textContent).toBe('Save 5 frames');
+    expect(h.el('save-detail').textContent).toBe(
+      '40 B is too much to share at once. Save it in 3 parts, one tap each.',
+    );
+    expect(h.el('save-part').textContent).toBe('Save part 1 of 3 · 2\u00a0frames');
+    expect(h.el('save-zip').textContent).toBe('Save as one ZIP file');
+    expect(document.activeElement).toBe(h.el('save-part'));
+    // The last message would otherwise cover the sheet's buttons.
+    expect(h.el('toast').hidden).toBe(true);
+  });
+
+  it('shares a part for each tap, marking frames saved as it goes', async () => {
+    const h = await withParts(() => Promise.resolve('shared'));
+    await tap(h, 'save-part');
+    expect(h.app.store.savedCount).toBe(2);
+    expect(h.el('save-detail').textContent).toBe('1 of 3 parts saved · 3\u00a0frames to go');
+    expect(h.el('save-part').textContent).toBe('Save part 2 of 3 · 2\u00a0frames');
+    expect(h.el('save-bar').style.width).toBe('33%');
+
+    await tap(h, 'save-part');
+    expect(h.el('save-detail').textContent).toBe('2 of 3 parts saved · 1\u00a0frame to go');
+    expect(h.el('save-part').textContent).toBe('Save part 3 of 3 · 1\u00a0frame');
+    // One frame left is an image, not something to zip.
+    expect(h.el('save-zip').hidden).toBe(true);
+
+    await tap(h, 'save-part');
+    expect(h.el('save-sheet').hidden).toBe(true);
+    expect(h.el('toast').textContent).toBe('Shared 5 frames');
+    expect(h.app.store.unsavedCount).toBe(0);
+    expect(h.downloads).toHaveLength(0);
+    // Numbered across the whole export, not from 1 in each part.
+    expect(h.shareCalls.map((files) => files.map((file) => file.filename.split('_')[1]))).toEqual([
+      ['001', '002'],
+      ['003', '004'],
+      ['005'],
+    ]);
+  });
+
+  it('keeps the same part on offer when the user backs out of the share sheet', async () => {
+    const outcomes: ShareOutcome[] = ['cancelled', 'shared'];
+    const h = await withParts(() => Promise.resolve(outcomes.shift()!));
+    await tap(h, 'save-part');
+    expect(h.app.store.savedCount).toBe(0);
+    expect(h.el('save-part').textContent).toBe('Save part 1 of 3 · 2\u00a0frames');
+    expect(h.el<HTMLButtonElement>('save-part').disabled).toBe(false);
+    await tap(h, 'save-part');
+    expect(h.app.store.savedCount).toBe(2);
+  });
+
+  it('zips what is left when the share sheet stops taking files', async () => {
+    const outcomes: ShareOutcome[] = ['shared', 'unsupported'];
+    const h = await withParts(() => Promise.resolve(outcomes.shift()!));
+    await tap(h, 'save-part');
+    await tap(h, 'save-part');
+    expect(h.el('save-sheet').hidden).toBe(true);
+    expect(h.downloads).toHaveLength(1);
+    expect((await readZipNames(h.downloads[0]!.blob)).map((name) => name.split('_')[1])).toEqual([
+      '003',
+      '004',
+      '005',
+    ]);
+    expect(h.app.store.unsavedCount).toBe(0);
+  });
+
+  it('saves one ZIP instead when asked to', async () => {
+    const h = await withParts(() => Promise.resolve('shared'));
+    await tap(h, 'save-zip');
+    expect(h.shareCalls).toHaveLength(0);
+    expect(h.el('save-sheet').hidden).toBe(true);
+    expect(await readZipNames(h.downloads[0]!.blob)).toHaveLength(5);
+  });
+
+  it('closes on Close and on Escape, keeping what was saved', async () => {
+    const h = await withParts(() => Promise.resolve('shared'));
+    await tap(h, 'save-part');
+    h.click('save-close');
+    expect(h.el('save-sheet').hidden).toBe(true);
+    expect(h.app.store.savedCount).toBe(2);
+
+    await tap(h, 'download-zip');
+    expect(h.el('save-sheet').hidden).toBe(false);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(h.el('save-sheet').hidden).toBe(true);
+    // Nothing is left for a stray tap on a button of the closed sheet.
+    await tap(h, 'save-part');
+    await tap(h, 'save-zip');
+    expect(h.shareCalls).toHaveLength(1);
+    expect(h.downloads).toHaveLength(0);
+  });
+
+  it('goes straight to a ZIP where the browser cannot share files', async () => {
+    const h = await withParts(() => Promise.resolve('shared'), { canShareFiles: () => false });
+    expect(h.el('save-sheet').hidden).toBe(true);
+    expect(h.shareCalls).toHaveLength(0);
+    expect(await readZipNames(h.downloads[0]!.blob)).toHaveLength(5);
+  });
+
+  it('says so up front when the frames are too big for one ZIP', async () => {
+    const h = await withParts(() => Promise.resolve('shared'));
+    h.click('save-close');
+    const arrayBuffer = vi.fn();
+    for (const frame of h.app.store.all) {
+      Object.defineProperties(frame.blob, {
+        size: { configurable: true, value: 1_000_000_000 },
+        arrayBuffer: { configurable: true, value: arrayBuffer },
+      });
+    }
+    await tap(h, 'download-zip');
+    expect(h.el('save-zip').hidden).toBe(true);
+    // Asked for all the same, it is refused before a single frame is read.
+    h.click('save-zip');
+    await h.app.whenIdle();
+    expect(h.el('toast').textContent).toBe('Too big for one ZIP file (4 GB at most). Select fewer frames.');
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(h.downloads).toHaveLength(0);
   });
 });
 
