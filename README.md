@@ -90,7 +90,9 @@ The mobile requirements drove most of the design:
 - Tap to select frames; Delete and Download stay at the bottom of the screen
   while you scroll the gallery. Save one as an image or many through the share
   sheet (a ZIP where there is no share sheet). More than 100 MB goes to the
-  share sheet in parts, a tap for each, or as one ZIP file if you'd rather
+  share sheet in parts, a tap for each, which suits Photos; or as one ZIP file,
+  which is quicker for Files. While the phone is still saving a part, the app
+  counts how long it has been and everything else keeps working
 - Runs offline once loaded — there is nothing to talk to
 
 ## Built for long runs on a phone

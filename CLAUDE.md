@@ -90,6 +90,9 @@ account is locked due to a billing issue"), nothing reaches CI or CodeQL:
   WebKit's `navigator.share` loads every file at once and peaks at about 5× their
   size, so `shareParts` (`src/lib/share.ts`) splits an export over
   `MAX_SHARE_BYTES` and the save sheet (`#save-sheet`) shares one part per tap.
+  The share promise settles only when iOS has finished with the files, minutes
+  later for Save to Files, so `share` in `ui.ts` runs outside `track` and the
+  sheet shows the wait. The browser refuses a second share meanwhile.
   `ZipWriter` reads each frame once for its CRC, frees the buffer, and builds the
   archive from the frames' own blobs.
 - The viewer swaps in a decoded `<img>` rather than changing the `src` of the one
