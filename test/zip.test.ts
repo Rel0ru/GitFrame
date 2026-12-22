@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { MAX_ZIP_BYTES, buildZip, crc32, toDosDateTime } from '../src/lib/zip.js';
+import { MAX_ZIP_BYTES, ZipWriter, crc32, fitsInZip, toDosDateTime, zipSize } from '../src/lib/zip.js';
 
-const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
+const bytes = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
 
 /** Read a little-endian unsigned integer out of the archive. */
 function readUint(data: Uint8Array, offset: number, width: 2 | 4): number {
@@ -43,11 +43,24 @@ describe('toDosDateTime', () => {
   });
 });
 
-describe('buildZip', () => {
+interface Entry {
+  readonly name: string;
+  readonly data: Uint8Array<ArrayBuffer>;
+  readonly date?: Date;
+}
+
+/** Archive `entries` and read the finished file back. */
+async function zipOf(entries: readonly Entry[]): Promise<Uint8Array> {
+  const writer = new ZipWriter();
+  for (const { name, data, date } of entries) await writer.add(name, new Blob([data]), date);
+  return new Uint8Array(await writer.finish().arrayBuffer());
+}
+
+describe('ZipWriter', () => {
   const fixed = new Date(2024, 0, 2, 3, 4, 6);
 
-  it('produces a structurally valid archive', () => {
-    const zip = buildZip([
+  it('produces a structurally valid archive', async () => {
+    const zip = await zipOf([
       { name: 'a.txt', data: bytes('hello'), date: fixed },
       { name: 'b.txt', data: bytes('world!'), date: fixed },
     ]);
@@ -70,9 +83,9 @@ describe('buildZip', () => {
     expect(centralOffset + centralSize).toBe(eocd);
   });
 
-  it('stores payloads uncompressed with correct sizes and checksums', () => {
+  it('stores payloads uncompressed with correct sizes and checksums', async () => {
     const payload = bytes('hello');
-    const zip = buildZip([{ name: 'a.txt', data: payload, date: fixed }]);
+    const zip = await zipOf([{ name: 'a.txt', data: payload, date: fixed }]);
 
     expect(readUint(zip, 8, 2)).toBe(0); // compression method: store
     expect(readUint(zip, 14, 4)).toBe(crc32(payload));
@@ -85,8 +98,8 @@ describe('buildZip', () => {
     expect(zip.slice(dataStart, dataStart + payload.length)).toEqual(payload);
   });
 
-  it('flags names as UTF-8 and round-trips non-ASCII', () => {
-    const zip = buildZip([{ name: 'café-☕.jpg', data: bytes('x'), date: fixed }]);
+  it('flags names as UTF-8 and round-trips non-ASCII', async () => {
+    const zip = await zipOf([{ name: 'café-☕.jpg', data: bytes('x'), date: fixed }]);
     expect(readUint(zip, 6, 2) & 0x0800).toBe(0x0800);
 
     const nameLength = readUint(zip, 26, 2);
@@ -94,8 +107,8 @@ describe('buildZip', () => {
     expect(name).toBe('café-☕.jpg');
   });
 
-  it('points each central directory entry at its local header', () => {
-    const zip = buildZip([
+  it('points each central directory entry at its local header', async () => {
+    const zip = await zipOf([
       { name: 'one.bin', data: bytes('1111'), date: fixed },
       { name: 'two.bin', data: bytes('22'), date: fixed },
     ]);
@@ -112,19 +125,81 @@ describe('buildZip', () => {
     expect(readUint(zip, secondLocal, 4)).toBe(0x04034b50);
   });
 
-  it('handles an empty archive', () => {
-    const zip = buildZip([]);
+  it('handles an empty archive', async () => {
+    const zip = await zipOf([]);
     expect(zip.length).toBe(22);
     expect(readUint(zip, 0, 4)).toBe(0x06054b50);
   });
 
-  it('defaults the timestamp when none is given', () => {
-    const zip = buildZip([{ name: 'a', data: bytes('x') }]);
+  it('defaults the timestamp when none is given', async () => {
+    const zip = await zipOf([{ name: 'a', data: bytes('x') }]);
     expect(zip.length).toBeGreaterThan(22);
   });
 
-  it('refuses archives beyond the 32-bit size limit', () => {
-    const huge = { name: 'big', data: { length: MAX_ZIP_BYTES + 1 } as unknown as Uint8Array };
-    expect(() => buildZip([huge])).toThrow(RangeError);
+  it('refuses archives beyond the 32-bit size limit', async () => {
+    // Only its size matters here: a stand-in saves the test from holding 4 GB.
+    const huge = { size: MAX_ZIP_BYTES, arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) } as unknown as Blob;
+    const writer = new ZipWriter();
+    await writer.add('big', huge);
+    expect(() => writer.finish()).toThrow(RangeError);
+  });
+
+  it('refers to the files it was given instead of copying them', async () => {
+    const parts: unknown[] = [];
+    const RealBlob = Blob;
+    const files = [new RealBlob(['one']), new RealBlob(['two'])];
+    vi.stubGlobal(
+      'Blob',
+      class extends RealBlob {
+        constructor(given: BlobPart[] = [], options?: BlobPropertyBag) {
+          super(given, options);
+          parts.push(...given);
+        }
+      },
+    );
+    try {
+      const writer = new ZipWriter();
+      for (const [index, file] of files.entries()) await writer.add(`${index}.bin`, file, fixed);
+      writer.finish();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(parts).toContain(files[0]);
+    expect(parts).toContain(files[1]);
+  });
+});
+
+describe('reading files for their checksums', () => {
+  const fileOf = (buffer: ArrayBuffer): Blob =>
+    ({ size: buffer.byteLength, arrayBuffer: () => Promise.resolve(buffer) }) as unknown as Blob;
+
+  it('gives each file\'s memory back as soon as it is read', async () => {
+    const buffer = bytes('hello').buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer };
+    const transfer = vi.fn((_length: number) => new ArrayBuffer(0));
+    buffer.transfer = transfer;
+    await new ZipWriter().add('a.txt', fileOf(buffer));
+    expect(transfer).toHaveBeenCalledWith(0);
+  });
+
+  it('gets by where a buffer cannot be handed back', async () => {
+    const buffer = bytes('hello').buffer;
+    Object.defineProperty(buffer, 'transfer', { value: undefined });
+    await expect(new ZipWriter().add('a.txt', fileOf(buffer))).resolves.toBeUndefined();
+  });
+});
+
+describe('zipSize', () => {
+  it('gives the exact size of the finished archive', async () => {
+    const entries = [
+      { name: 'one.bin', data: bytes('1111') },
+      { name: 'café-☕.jpg', data: bytes('22') },
+    ];
+    const zip = await zipOf(entries);
+    expect(zipSize(entries.map(({ name, data }) => ({ name, size: data.length })))).toBe(zip.length);
+  });
+
+  it('says whether files fit in one archive, headers included', () => {
+    expect(fitsInZip([{ name: 'a', size: MAX_ZIP_BYTES / 2 }])).toBe(true);
+    expect(fitsInZip([{ name: 'a', size: MAX_ZIP_BYTES - 50 }])).toBe(false);
   });
 });

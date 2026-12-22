@@ -31,19 +31,8 @@ export function downloadBlob(doc: Document, blob: Blob, filename: string): void 
  * catches a batch that's too large or too numerous for the platform's limits.
  */
 export async function shareFiles(files: readonly ShareCandidate[]): Promise<ShareOutcome> {
-  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
-    return 'unsupported';
-  }
-
-  let shareable: File[];
-  try {
-    shareable = files.map(
-      (file) => new File([file.blob], file.filename, { type: file.blob.type || 'application/octet-stream' }),
-    );
-    if (!navigator.canShare({ files: shareable })) return 'unsupported';
-  } catch {
-    return 'unsupported';
-  }
+  const shareable = toShareable(files);
+  if (!shareable) return 'unsupported';
 
   try {
     await navigator.share({ files: shareable });
@@ -51,9 +40,30 @@ export async function shareFiles(files: readonly ShareCandidate[]): Promise<Shar
   } catch (error) {
     // The user backing out of the share sheet is not a failure to fall back
     // from — falling back would silently start a download right after they
-    // said no.
-    if (error instanceof DOMException && error.name === 'AbortError') return 'cancelled';
+    // said no. Safari also reports a file it couldn't read as an AbortError
+    // ("Abort due to error while reading files."); nobody backed out of that.
+    if (error instanceof DOMException && error.name === 'AbortError' && !/reading files/i.test(error.message)) {
+      return 'cancelled';
+    }
     return 'unsupported';
+  }
+}
+
+/** Whether the share sheet would take these files, without opening it. */
+export function canShareFiles(files: readonly ShareCandidate[]): boolean {
+  return toShareable(files) !== null;
+}
+
+/** The files as the share sheet takes them, or null where it won't. */
+function toShareable(files: readonly ShareCandidate[]): File[] | null {
+  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return null;
+  try {
+    const shareable = files.map(
+      (file) => new File([file.blob], file.filename, { type: file.blob.type || 'application/octet-stream' }),
+    );
+    return navigator.canShare({ files: shareable }) ? shareable : null;
+  } catch {
+    return null;
   }
 }
 
@@ -81,6 +91,7 @@ export function bootstrap(doc: Document): AppHandle {
     revokeObjectURL: (url) => URL.revokeObjectURL(url),
     triggerDownload: (blob, filename) => downloadBlob(doc, blob, filename),
     shareFiles,
+    canShareFiles,
     keepAwake,
   });
 }

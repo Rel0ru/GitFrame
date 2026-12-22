@@ -86,6 +86,19 @@ account is locked due to a billing issue"), nothing reaches CI or CodeQL:
   only a click may play, which `wake()` needs). Deletes go through
   `store.take` and an undo bar; their object URLs are revoked only when the
   undo window ends (`finishUndo`).
+- Exports are sized for an iPhone's page memory limit (reported at 1.5–2 GB).
+  WebKit's `navigator.share` loads every file at once and peaks at about 5× their
+  size, so `shareParts` (`src/lib/share.ts`) splits an export over
+  `MAX_SHARE_BYTES` and the save sheet (`#save-sheet`) shares one part per tap.
+  `ZipWriter` reads each frame once for its CRC, frees the buffer, and builds the
+  archive from the frames' own blobs.
+- The viewer swaps in a decoded `<img>` rather than changing the `src` of the one
+  on show, which blanks it (`preparePicture`, `renderPicture`); the id
+  `viewer-img` moves to whichever image is on the page. Neighbours are decoded
+  ahead up to `PRELOAD_MAX_PIXELS`.
+- WebKit can be measured here: `gir1.2-webkit2-4.1` with `/usr/bin/python3.12`
+  under `xvfb-run`, with the `WebShare` and `WebShareFileAPI` features switched
+  on. It has no share sheet, so the promise doesn't settle, but it loads the files.
 - Double-tap zoom is off: `touch-action: manipulation` on `html, body`, plus a
   `touchend` guard in `ui.ts` (`TapTracker`, `src/lib/taps.ts`) that cancels a
   quick second tap and re-sends its click with `detail: 1`, so `holdToRepeat`

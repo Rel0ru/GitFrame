@@ -383,6 +383,30 @@ describe('createCanvasRenderer', () => {
     expect(blob.size).toBeGreaterThan(0);
   });
 
+  it('gives its canvases\' memory back when released, and still works after', async () => {
+    const canvases: FakeCanvas[] = [];
+    const renderer = createCanvasRenderer({
+      format: formatById('jpeg'),
+      quality: 0.8,
+      maxEdge: 0,
+      thumbEdge: 512,
+      createCanvas: () => {
+        const canvas = new FakeCanvas();
+        canvases.push(canvas);
+        return canvas;
+      },
+    });
+    const video = new FakeVideo({ videoWidth: 3840, videoHeight: 2160 });
+    await renderer.render(video);
+    // The output, the sharpness analysis and the thumbnail.
+    expect(canvases.map((canvas) => canvas.width > 0)).toEqual([true, true, true]);
+
+    renderer.release!();
+    expect(canvases.map((canvas) => [canvas.width, canvas.height])).toEqual([[0, 0], [0, 0], [0, 0]]);
+
+    expect((await renderer.render(video)).size).toEqual({ width: 3840, height: 2160 });
+  });
+
   it('scales down to the configured longest edge', async () => {
     const canvas = new FakeCanvas();
     const video = new FakeVideo({ videoWidth: 3840, videoHeight: 2160 });
