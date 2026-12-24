@@ -1,5 +1,6 @@
 /** Browser entry point. Wires the real browser APIs into the controller. */
 
+import { type ScriptApi, settingsFromQuery } from '../lib/script.js';
 import { createApp, type AppHandle, type ShareCandidate, type ShareOutcome } from './ui.js';
 
 /**
@@ -84,8 +85,18 @@ export async function keepAwake(): Promise<(() => void) | null> {
   }
 }
 
-export function bootstrap(doc: Document): AppHandle {
-  return createApp({
+declare global {
+  interface Window {
+    /** For scripts driving the page; see "Driving GitFrame from a script" in CLAUDE.md. */
+    gitframe?: ScriptApi;
+  }
+}
+
+export function bootstrap(doc: Document, view: Window = window): AppHandle {
+  const { settings: initialSettings, problems } = settingsFromQuery(view.location.search);
+  for (const problem of problems) console.warn(`GitFrame link ignored a setting: ${problem}`);
+  const app = createApp({
+    initialSettings,
     document: doc,
     createObjectURL: (blob) => URL.createObjectURL(blob),
     revokeObjectURL: (url) => URL.revokeObjectURL(url),
@@ -94,6 +105,8 @@ export function bootstrap(doc: Document): AppHandle {
     canShareFiles,
     keepAwake,
   });
+  view.gitframe = app.script;
+  return app;
 }
 
 /* c8 ignore start -- browser-only bootstrap, exercised by hand not by tests */

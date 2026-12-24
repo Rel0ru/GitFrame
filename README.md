@@ -93,6 +93,10 @@ The mobile requirements drove most of the design:
   share sheet in parts, a tap for each, which suits Photos; or as one ZIP file,
   which is quicker for Files. While the phone is still saving a part, the app
   counts how long it has been and everything else keeps working
+- Every ZIP includes a `manifest.json` saying which frame of which video each
+  image is, with its time, size, format, colour and sharpness
+- Scriptable: a link can set the starting settings, and `window.gitframe` runs
+  the app from code (see [CLAUDE.md](CLAUDE.md#driving-gitframe-from-a-script))
 - Runs offline once loaded — there is nothing to talk to
 
 ## Built for long runs on a phone

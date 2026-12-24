@@ -7,6 +7,7 @@
  */
 
 import { findDuplicate, type DuplicateMatch, type GrabIdentity } from './dedupe.js';
+import type { ColourMode } from './settings.js';
 
 export interface Frame {
   readonly id: string;
@@ -31,6 +32,9 @@ export interface Frame {
    * time order rather than inheriting whatever the gallery count happened to be.
    */
   readonly ext: string;
+  /** The quality (0.3–1) and colour it was captured with, since the settings can change after. */
+  readonly quality: number;
+  readonly colour: ColourMode;
   /** Which video this came from, so one clip's timeline can't collide with another's. */
   readonly videoKey: string;
   /** That video's file name, made safe for file names: what this frame is saved as. */
