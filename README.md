@@ -76,8 +76,6 @@ The mobile requirements drove most of the design:
   loads the next one, round to the first after the last. The gallery keeps
   every video's frames together, videos in the order you picked them, each
   under its video's name and saved under that name
-- A sharpness score on every frame, and a gallery order that puts the sharpest
-  first within each video
 - A full-screen viewer: tap the arrows in a tile's corner to see the frame at
   full size, page or swipe through the gallery, pinch to zoom, select, save or
   delete it, or send the video back to the moment it came from
@@ -94,7 +92,7 @@ The mobile requirements drove most of the design:
   which is quicker for Files. While the phone is still saving a part, the app
   counts how long it has been and everything else keeps working
 - Every ZIP includes a `manifest.json` saying which frame of which video each
-  image is, with its time, size, format, colour and sharpness
+  image is, with its time, size, format and colour
 - Scriptable: a link can set the starting settings, and `window.gitframe` runs
   the app from code (see [CLAUDE.md](CLAUDE.md#driving-gitframe-from-a-script))
 - Runs offline once loaded — there is nothing to talk to
@@ -143,7 +141,7 @@ npm run build      # bundles the client into dist/client
 | `src/index.html`  | The markup the controller binds to                        |
 | `worker/`         | Cloudflare Worker that serves the built client            |
 | `test/`           | Unit tests plus jsdom tests that mount the real markup    |
-| `docs/`           | Design notes, e.g. [the sharpness rethink](docs/sharpness/README.md) |
+| `docs/`           | Research notes, e.g. [on scoring sharpness](docs/sharpness/README.md) |
 
 The extraction engine takes every browser API through a narrow interface, so the
 whole pipeline is tested against a fake decoder rather than a real one. The jsdom

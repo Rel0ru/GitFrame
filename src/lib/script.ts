@@ -77,8 +77,6 @@ export interface FrameFacts {
   /** Percent, or null for a lossless format. */
   readonly quality: number | null;
   readonly colour: ColourMode;
-  /** 0–100, higher is sharper; comparable within a clip only. Null if it couldn't be measured. */
-  readonly sharpness: number | null;
 }
 
 /** A frame in the gallery, by the id `getFrame` and `getBlob` take. */
@@ -108,7 +106,7 @@ export interface ExtractSummary {
 /** `window.gitframe`. */
 export interface ScriptApi {
   /** Goes up when something here changes incompatibly. */
-  readonly version: 1;
+  readonly version: 2;
   /** Resolves once the video put in `#file-input` can be used; rejects if there is none or it won't play. */
   ready(): Promise<ClipFacts>;
   /** The loaded video, or null until it is ready. */
@@ -249,7 +247,6 @@ export function frameFacts(frame: Frame): FrameFacts {
     mime: format?.mime ?? frame.blob.type,
     quality: format?.lossy ? Math.round(frame.quality * 100) : null,
     colour: frame.colour,
-    sharpness: frame.sharpness,
   };
 }
 
@@ -266,7 +263,7 @@ export function buildManifest(
   const used = new Set(files.map((file) => file.frame.videoKey));
   const manifest = {
     generator: 'GitFrame',
-    version: 1,
+    version: 2,
     clips: [...used].flatMap((id) => clips.get(id) ?? []),
     files: files.map(({ name, frame }) => ({ file: name, ...frameFacts(frame) })),
   };

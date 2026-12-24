@@ -105,8 +105,7 @@ const { base64 } = await page.evaluate((id) => gitframe.getFrame(id), added[0].i
   `lastModified`: Safari re-reads it on every access and can return the
   current time, which split one video's frames into several gallery groups.
   The gallery groups frames by video, videos in pick order (`rankVideos`),
-  with a name row per video when there is more than one; sharpest-first sorts
-  within a video.
+  with a name row per video when there is more than one.
 - `html, body` use `overflow-x: clip`, not `hidden`: `hidden` makes body a
   scroll container that never scrolls, and the gallery's sticky Delete /
   Download bar (`#gallery-bar`) would stop sticking.

@@ -24,7 +24,6 @@ function makeFrame(
     quality: 0.92,
     colour: 'srgb',
     signature: identity.signature ?? 'jpeg:0.92:1920:none',
-    sharpness: null,
   };
 }
 

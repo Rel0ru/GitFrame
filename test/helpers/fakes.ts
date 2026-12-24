@@ -1,7 +1,6 @@
 /** Test doubles for the browser APIs the app depends on. */
 
 import type { Canvas2dLike, CanvasLike, TimerLike, VideoLike } from '../../src/app/extractor.js';
-import type { RGBAImage } from '../../src/lib/sharpness.js';
 
 type FrameCallback = (now: number, metadata?: { readonly mediaTime?: number }) => void;
 
@@ -72,25 +71,13 @@ export type DrawCall =
   | { readonly dw: number; readonly dh: number }
   | { readonly sx: number; readonly sy: number; readonly sw: number; readonly sh: number; readonly dw: number; readonly dh: number };
 
-/** Default getImageData(): a uniform frame, i.e. one a real detector would flag as blankImage. */
-function grayImage(width: number, height: number): RGBAImage {
-  const data = new Uint8ClampedArray(Math.max(0, width) * Math.max(0, height) * 4);
-  for (let i = 0; i < data.length; i += 4) {
-    data[i] = 128;
-    data[i + 1] = 128;
-    data[i + 2] = 128;
-    data[i + 3] = 255;
-  }
-  return { data, width, height };
-}
-
 export class FakeContext implements Canvas2dLike {
   imageSmoothingEnabled = false;
   imageSmoothingQuality: 'low' | 'medium' | 'high' = 'low';
   readonly draws: DrawCall[] = [];
   readonly clears: Array<{ w: number; h: number }> = [];
-  /** Override to control what getImageData() returns for detection tests. */
-  imageData?: (sx: number, sy: number, sw: number, sh: number) => RGBAImage;
+  /** The colour space the pixels say they are in; older browsers don't say. */
+  pixelColourSpace?: string;
   getContextAttributes?: () => { readonly colorSpace?: string };
 
   drawImage(source: never, dx: number, dy: number, dw: number, dh: number): void;
@@ -119,8 +106,8 @@ export class FakeContext implements Canvas2dLike {
     this.clears.push({ w, h });
   }
 
-  getImageData(sx: number, sy: number, sw: number, sh: number): RGBAImage {
-    return this.imageData?.(sx, sy, sw, sh) ?? grayImage(sw, sh);
+  getImageData(): { readonly colorSpace?: string } {
+    return this.pixelColourSpace === undefined ? {} : { colorSpace: this.pixelColourSpace };
   }
 }
 
@@ -130,8 +117,8 @@ export interface FakeCanvasOptions {
   /** Simulate an encoder failure. */
   nullBlob?: boolean;
   blobSize?: number;
-  /** What getImageData() returns; defaults to a uniform frame. */
-  imageData?: (sx: number, sy: number, sw: number, sh: number) => RGBAImage;
+  /** See `FakeContext.pixelColourSpace`. */
+  pixelColourSpace?: string;
   /** Act like a browser that can draw into a Display P3 canvas. */
   wideColour?: boolean;
 }
@@ -148,20 +135,17 @@ export class FakeCanvas implements CanvasLike {
   readonly sizes: Array<{ width: number; height: number }> = [];
   /** The colour space each getContext() asked for (undefined: none given). */
   readonly colourSpaces: Array<string | undefined> = [];
-  /** Whether each getContext() said the canvas would be read back often. */
-  readonly readOften: boolean[] = [];
 
   constructor(private readonly options: FakeCanvasOptions = {}) {
-    if (options.imageData) this.context.imageData = options.imageData;
+    if (options.pixelColourSpace) this.context.pixelColourSpace = options.pixelColourSpace;
     if (options.wideColour) {
       this.context.getContextAttributes = () => ({ colorSpace: this.colourSpaces.at(-1) ?? 'srgb' });
     }
   }
 
-  getContext(_contextId: '2d', options?: { readonly colorSpace?: string; readonly willReadFrequently?: boolean }): Canvas2dLike | null {
+  getContext(_contextId: '2d', options?: { readonly colorSpace?: string }): Canvas2dLike | null {
     this.sizes.push({ width: this.width, height: this.height });
     this.colourSpaces.push(options?.colorSpace);
-    this.readOften.push(options?.willReadFrequently ?? false);
     return this.options.noContext ? null : this.context;
   }
 
