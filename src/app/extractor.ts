@@ -294,7 +294,10 @@ export type CanvasColourSpace = 'srgb' | 'display-p3';
 export interface CanvasLike {
   width: number;
   height: number;
-  getContext(contextId: '2d', options?: { readonly colorSpace?: CanvasColourSpace }): Canvas2dLike | null;
+  getContext(
+    contextId: '2d',
+    options?: { readonly colorSpace?: CanvasColourSpace; readonly willReadFrequently?: boolean },
+  ): Canvas2dLike | null;
   toBlob(callback: (blob: Blob | null) => void, type?: string, quality?: number): void;
 }
 
@@ -393,7 +396,9 @@ export function createCanvasRenderer(options: RendererOptions): FrameRenderer {
     analysisCanvas ??= factory();
     analysisCanvas.width = size.width;
     analysisCanvas.height = size.height;
-    const ctx = analysisCanvas.getContext('2d');
+    // Read back for every frame, so it is kept where reading is cheap. The
+    // output and thumbnail canvases are only drawn and encoded.
+    const ctx = analysisCanvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(video as never, 0, 0, size.width, size.height);
