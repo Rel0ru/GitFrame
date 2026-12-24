@@ -16,20 +16,67 @@ npm run build
 
 ## Deploy
 
-Pushing to `main` runs `.github/workflows/deploy.yml`: lint, typecheck, tests,
-build, then `wrangler deploy`. `GET /healthz` returns `{"ok":true}` on the live
-Worker.
+The repo is `Rel0ru/GitFrame`. Merging to `main` deploys: the push runs
+`.github/workflows/deploy.yml` (lint, typecheck, tests, build, then
+`wrangler deploy`). To confirm a deploy, wait for that run to succeed, then
+check that the live `/app.js` matches `dist/client/app.js` built from the merged
+`main`. `GET /healthz` returns `{"ok":true}` on the live Worker, whatever its
+version.
 
-When Actions can't run (jobs fail with "The job was not started because your
-account is locked due to a billing issue"), nothing reaches CI or CodeQL:
+Only if Actions can't run (in December 2026 jobs failed for a while with "The
+job was not started because your account is locked due to a billing issue"),
+deploy by hand:
 
 1. Run the checks above locally on the PR head.
-2. Merge with `gh api -X PUT repos/reloru/GitFrame/pulls/<n>/merge -f
+2. Merge with `gh api -X PUT repos/Rel0ru/GitFrame/pulls/<n>/merge -f
    merge_method=squash`. If the ruleset requires CodeQL results again,
    `reloru` is on its bypass list, so this still goes through.
 3. From a clean checkout of the merged `main`: `npm ci && npm run deploy`, with
    `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment.
-4. Check `/healthz`, and that the live `/app.js` matches `dist/client/app.js`.
+4. Confirm it as above, against the build from step 3.
+
+## Driving GitFrame from a script
+
+`window.gitframe` runs the same app the buttons do; its types, with every field
+explained, are in `src/lib/script.ts`. From Playwright:
+
+```js
+await page.goto('https://gitframe.reloru.workers.dev/?format=jpeg&quality=85&maxEdge=720&colour=srgb');
+await page.setInputFiles('#file-input', 'clip.mp4');
+const clip = await page.evaluate(() => gitframe.ready()); // duration, size, fps, frameCount…
+await page.evaluate(() => gitframe.setSettings({ mode: 'count', count: 12, start: 2, end: 8 }));
+const { added } = await page.evaluate(() => gitframe.extract());
+const { base64 } = await page.evaluate((id) => gitframe.getFrame(id), added[0].id);
+```
+
+- That link is the preset for frames an AI will read: sRGB, JPEG 85%, 720 px. A
+  link can set `format`, `quality`, `maxEdge`, `colour`, `mode`, `interval` and
+  `count`. A bad value in a link keeps its default, with a console warning;
+  `setSettings` throws instead and changes nothing.
+- `setSettings` also takes `fps`, `start` and `end` (`null` for the end of the
+  clip), which belong to the loaded clip: loading another resets the range.
+  Setting `fps` stops the app using the file's own frame times. `quality` is a
+  whole percent, and `maxEdge` one of the sizes on screen (0 is full size).
+- Always `await ready()` after loading a file. It waits for the frame rate and,
+  for a clip trimmed part-way into a frame, for which frame layout this browser
+  uses.
+- `frameIndex` counts from 0; the app's labels count from 1. Times are seconds,
+  and `startTime` is the one in labels and file names.
+- One run is at most 300 frames. Past that, `interval` and `count` runs are
+  spread evenly and `extract` says `truncated`; `every-frame` pulls the range's
+  end in instead, so check the `end` that `getSettings` returns.
+- A frame already in the gallery is not captured again, even at other settings
+  (`alreadyInGallery`): reload the page to start over.
+- `getFrame` returns the bytes as base64 because a Blob can't leave the page;
+  `getBlob` is for code running in it.
+- Every ZIP ends with a `manifest.json`: the same facts per file, and those of
+  each clip. `#download-zip` makes a ZIP for two or more frames where there is no
+  share sheet, as in headless Chromium on Linux. The share sheet gets the images
+  alone, and one frame is saved as a plain image.
+- Playwright's Chromium plays H.264 and VP9 but not HEVC, which iPhones record by
+  default ("High Efficiency"): `ready` rejects. Convert those to VP9 in an MP4
+  first, which keeps the frame times:
+  `ffmpeg -i in.mov -c:v libvpx-vp9 -b:v 0 -crf 20 -fps_mode passthrough -an out.mp4`.
 
 ## Conventions
 

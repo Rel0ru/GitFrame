@@ -24,6 +24,19 @@ import {
   type Settings,
   createSettings,
 } from '../lib/settings.js';
+import {
+  type ClipFacts,
+  type ExtractSummary,
+  MANIFEST_NAME,
+  type ScriptApi,
+  type ScriptFrame,
+  type ScriptSettings,
+  buildManifest,
+  frameFacts,
+  settingsProblems,
+  toAppSettings,
+  toBase64,
+} from '../lib/script.js';
 import { shareParts } from '../lib/share.js';
 import { bySharpness } from '../lib/sharpness.js';
 import { FrameStore, type Frame } from '../lib/store.js';
@@ -142,11 +155,15 @@ export interface UiDeps {
   readonly readFrameTiming?: (file: BlobLike) => Promise<FrameTiming | null>;
   /** Milliseconds from any fixed point, for timing batch runs; defaults to `performance.now`. */
   readonly now?: () => number;
+  /** Settings to start with in place of the defaults, already checked (see `settingsFromQuery`). */
+  readonly initialSettings?: Partial<Settings>;
 }
 
 export interface AppHandle {
   readonly store: FrameStore;
   readonly settings: Settings;
+  /** The app as a script drives it: `window.gitframe`. */
+  readonly script: ScriptApi;
   /** Resolves once any in-flight capture or export has finished. */
   whenIdle(): Promise<void>;
   destroy(): void;
@@ -161,7 +178,7 @@ function must<T extends Element>(doc: Document, id: string): T {
 
 export function createApp(deps: UiDeps): AppHandle {
   const doc = deps.document;
-  const settings = createSettings();
+  const settings = createSettings(deps.initialSettings);
   const store = new FrameStore({ revokeUrl: deps.revokeObjectURL });
 
   const el = {
@@ -302,6 +319,14 @@ export function createApp(deps: UiDeps): AppHandle {
    * file says, and Chromium drops it (see `FrameTiming.trimmed`).
    */
   let trimmedTable: FrameTimeline | null = null;
+  /** The loaded file, and how far the browser and the frame-time reader have got with it. */
+  let source: { readonly file: File; hasMetadata: boolean; hasTiming: boolean } | null = null;
+  /** Why the last video picked could not be loaded, until another is. */
+  let loadFailure: string | null = null;
+  /** Scripts waiting for the video being loaded. */
+  let loadWaiters: Array<() => void> = [];
+  /** Facts of every video loaded so far, by video key, for the manifests of their frames. */
+  const clips = new Map<string, ClipFacts>();
   /** What the outer transport buttons move by. Kept for the session, across videos. */
   let skipFrames: SkipFrames = 6;
 
@@ -474,6 +499,8 @@ export function createApp(deps: UiDeps): AppHandle {
     renderPlanSummary();
     // A frame table arriving or being dropped changes what the clock reads.
     if (!scrubbing) renderClock(queuedSeek ?? video.currentTime);
+    // Every change to what is known about the clip comes through here.
+    if (source?.hasMetadata) clips.set(videoKey, clipFacts(source.file));
   }
 
   function renderSkipUnit(): void {
@@ -760,6 +787,8 @@ export function createApp(deps: UiDeps): AppHandle {
     sourceUrl = deps.createObjectURL(file);
     baseName = sanitizeBaseName(file.name);
     videoKey = videoKeyFor(file);
+    source = { file, hasMetadata: false, hasTiming: false };
+    loadFailure = null;
     frameTable = null;
     trimmedTable = null;
     // A new source starts with a fresh decoder.
@@ -811,7 +840,9 @@ export function createApp(deps: UiDeps): AppHandle {
       fpsSource = 'unreadable';
       fpsVaries = false;
     }
+    if (source) source.hasTiming = true;
     renderSettings();
+    loadProgressed();
   }
 
   on(el.pickBtn, 'click', () => {
@@ -864,7 +895,9 @@ export function createApp(deps: UiDeps): AppHandle {
     el.videoMeta.textContent = `${video.videoWidth}×${video.videoHeight} · ${formatShortDuration(
       video.duration || 0,
     )}${position}`;
+    if (source) source.hasMetadata = true;
     renderSettings();
+    loadProgressed();
   });
 
   on(video, 'error', () => {
@@ -879,6 +912,9 @@ export function createApp(deps: UiDeps): AppHandle {
     el.emptyState.hidden = false;
     el.workspace.hidden = true;
     showError("That file couldn't be decoded. Try a different video.");
+    source = null;
+    loadFailure = "That file couldn't be decoded";
+    loadProgressed();
   });
 
   on(video, 'timeupdate', () => {
@@ -1044,25 +1080,29 @@ export function createApp(deps: UiDeps): AppHandle {
         const mediaTime = metadata?.mediaTime;
         if (frameTable !== table || trimmedTable !== trimmed || typeof mediaTime !== 'number') return;
         if (!video.paused || video.seeking) return;
-        const at = video.currentTime;
-        const fileStart = table.startOf(table.indexAt(at));
-        // The cut frame itself: both layouts show a first frame from 0.
-        if (fileStart < 0) return;
-        const matchesFile = Math.abs(mediaTime - fileStart) <= FRAME_TIME_MATCH_SECONDS;
-        const matchesTrimmed =
-          Math.abs(mediaTime - trimmed.startOf(trimmed.indexAt(at))) <= FRAME_TIME_MATCH_SECONDS;
-        // Only a time that fits exactly one layout settles it. Anything else
-        // (a browser that reports some other time) is no evidence either way,
-        // and the file's own layout stands.
-        if (matchesFile === matchesTrimmed) return;
-        trimmedTable = null;
-        if (matchesTrimmed) {
-          frameTable = trimmed;
-          renderSettings();
-        }
+        chooseLayout(table, trimmed, mediaTime, video.currentTime);
       });
     } catch {
       // No presented-frame callbacks: the file's layout stands.
+    }
+  }
+
+  /** Settle which layout the browser uses from the time it gave for the frame at `at`, if that tells. */
+  function chooseLayout(table: FrameTimeline, trimmed: FrameTimeline, mediaTime: number, at: number): void {
+    const fileStart = table.startOf(table.indexAt(at));
+    // The cut frame itself: both layouts show a first frame from 0.
+    if (fileStart < 0) return;
+    const matchesFile = Math.abs(mediaTime - fileStart) <= FRAME_TIME_MATCH_SECONDS;
+    const matchesTrimmed =
+      Math.abs(mediaTime - trimmed.startOf(trimmed.indexAt(at))) <= FRAME_TIME_MATCH_SECONDS;
+    // Only a time that fits exactly one layout settles it. Anything else
+    // (a browser that reports some other time) is no evidence either way,
+    // and the file's own layout stands.
+    if (matchesFile === matchesTrimmed) return;
+    trimmedTable = null;
+    if (matchesTrimmed) {
+      frameTable = trimmed;
+      renderSettings();
     }
   }
 
@@ -1300,6 +1340,8 @@ export function createApp(deps: UiDeps): AppHandle {
       width,
       height,
       ext: formatById(settings.formatId).ext,
+      quality: settings.quality,
+      colour: settings.colour,
       videoKey,
       source: baseName,
       signature,
@@ -1354,8 +1396,19 @@ export function createApp(deps: UiDeps): AppHandle {
     });
   }
 
+  /** Pieces of tracked work not finished yet. */
+  let working = 0;
+
   function track(work: () => Promise<void>): Promise<void> {
-    busy = busy.then(work, work);
+    working += 1;
+    const counted = async (): Promise<void> => {
+      try {
+        await work();
+      } finally {
+        working -= 1;
+      }
+    };
+    busy = busy.then(counted, counted);
     return busy;
   }
 
@@ -1457,11 +1510,12 @@ export function createApp(deps: UiDeps): AppHandle {
     renderSettings();
   });
 
-  async function runExtraction(): Promise<void> {
+  /** Run the current plan. Resolves to what came of it, or to null when there was nothing to run or it broke. */
+  async function runExtraction(): Promise<ExtractSummary | null> {
     const plan = currentPlan();
     if (plan.times.length === 0) {
       toast('Nothing to extract');
-      return;
+      return null;
     }
 
     // Frames already in the gallery, at any output settings, are left out
@@ -1470,15 +1524,19 @@ export function createApp(deps: UiDeps): AppHandle {
     const signature = outputSignature(settings);
     const line = timeline();
     const frameTimeOf = (time: number): number => Math.max(0, line.startOf(line.indexAt(time)));
-    const times = plan.times.filter(
-      (time) => store.findDuplicate({ videoKey, frameTime: frameTimeOf(time), signature }) === null,
-    );
+    const alreadyInGallery: ScriptFrame[] = [];
+    const times = plan.times.filter((time) => {
+      const match = store.findDuplicate({ videoKey, frameTime: frameTimeOf(time), signature });
+      if (match) alreadyInGallery.push(scriptFrame(match.frame));
+      return match === null;
+    });
+    const { requested, truncated } = plan;
     const skipped = plan.times.length - times.length;
     if (times.length === 0) {
       toast(
         skipped === 1 ? 'That frame is already grabbed' : `All ${skipped} frames are already grabbed`,
       );
-      return;
+      return { added: [], alreadyInGallery, failed: [], cancelled: false, requested, truncated };
     }
 
     pausePlayback();
@@ -1560,8 +1618,17 @@ export function createApp(deps: UiDeps): AppHandle {
       } else {
         toast(`Extracted ${result.frames.length} frames in ${took}${alreadyHad}`);
       }
+      return {
+        added: pending.filter((frame) => store.get(frame.id) !== undefined).map(scriptFrame),
+        alreadyInGallery,
+        failed: result.failures.map(({ time, message }) => ({ time, message })),
+        cancelled: result.cancelled,
+        requested,
+        truncated,
+      };
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Extraction failed');
+      return null;
     } finally {
       renderer.release?.();
       releaseWake?.();
@@ -2200,6 +2267,7 @@ export function createApp(deps: UiDeps): AppHandle {
   interface ExportItem extends ShareCandidate {
     readonly id: string;
     readonly source: string;
+    readonly frame: Frame;
   }
 
   async function exportFrames(frames: readonly Frame[] = store.exportSet): Promise<void> {
@@ -2210,6 +2278,7 @@ export function createApp(deps: UiDeps): AppHandle {
     const items: ExportItem[] = frames.map((frame, index) => ({
       id: frame.id,
       source: frame.source,
+      frame,
       blob: frame.blob,
       filename: exportNameFor(frame, index, frames.length),
     }));
@@ -2289,7 +2358,7 @@ export function createApp(deps: UiDeps): AppHandle {
 
     try {
       const zip = new ZipWriter();
-      const taken = new Set<string>();
+      const contents = zipContents(items);
       const yieldToUi = deps.yieldToUi ?? (() => new Promise<void>((r) => setTimeout(r, 0)));
 
       for (let index = 0; index < items.length; index += 1) {
@@ -2297,15 +2366,13 @@ export function createApp(deps: UiDeps): AppHandle {
           toast('Download cancelled');
           return;
         }
-        const item = items[index]!;
-        const name = uniqueName(item.filename, taken);
-        taken.add(name);
-        await zip.add(name, item.blob);
+        await zip.add(contents[index]!.name, contents[index]!.blob);
         setProgress(index + 1, items.length);
         // Reading a few hundred blobs back-to-back is what would otherwise
         // lock the screen; yielding keeps the cancel button alive.
         await yieldToUi();
       }
+      for (const { name, blob: extra } of contents.slice(items.length)) await zip.add(name, extra);
 
       const blob = zip.finish();
       // Named after the video when every frame came from one; frames from
@@ -2323,8 +2390,19 @@ export function createApp(deps: UiDeps): AppHandle {
     }
   }
 
+  /** Everything that goes in the ZIP of these frames: the images, in order, then the manifest. */
+  function zipContents(items: readonly ExportItem[]): Array<{ name: string; blob: Blob }> {
+    const taken = new Set<string>();
+    const files = items.map(({ filename, blob, frame }) => {
+      const name = uniqueName(filename, taken);
+      taken.add(name);
+      return { name, blob, frame };
+    });
+    return [...files, { name: MANIFEST_NAME, blob: buildManifest(files, clips) }];
+  }
+
   function fitsInOneZip(items: readonly ExportItem[]): boolean {
-    return fitsInZip(items.map((item) => ({ name: item.filename, size: item.blob.size })));
+    return fitsInZip(zipContents(items).map(({ name, blob }) => ({ name, size: blob.size })));
   }
 
   /* An export too big for one share sheet: a part at a time, a tap for each,
@@ -2531,6 +2609,192 @@ export function createApp(deps: UiDeps): AppHandle {
   cleanups.push(() => setViewLock(false));
 
   /* ---------------------------------------------------------------- */
+  /* Scripts: window.gitframe                                          */
+  /* ---------------------------------------------------------------- */
+
+  function clipFacts(file: File): ClipFacts {
+    return {
+      id: videoKey,
+      name: file.name,
+      bytes: file.size,
+      duration: clipDuration(),
+      width: video.videoWidth,
+      height: video.videoHeight,
+      fps: settings.fps,
+      fpsSource: fpsSource === 'file' || fpsSource === 'user' ? fpsSource : 'assumed',
+      variableRate: fpsVaries,
+      frameCount: timeline().count,
+    };
+  }
+
+  function scriptFrame(frame: Frame): ScriptFrame {
+    return { id: frame.id, ...frameFacts(frame) };
+  }
+
+  function isLoaded(): boolean {
+    return source !== null && source.hasMetadata && source.hasTiming;
+  }
+
+  /** The video being loaded got further, or failed: let whoever waits on it look again. */
+  function loadProgressed(): void {
+    if (!isLoaded() && loadFailure === null) return;
+    const waiters = loadWaiters;
+    loadWaiters = [];
+    for (const waiter of waiters) waiter();
+  }
+
+  /** Resolves with the facts of the loaded video, once there is one that can be extracted from. */
+  async function whenLoaded(): Promise<ClipFacts> {
+    while (!isLoaded()) {
+      if (loadFailure !== null) throw new Error(loadFailure);
+      if (!source) throw new Error('No video loaded: put a file in #file-input first');
+      await new Promise<void>((resolve) => loadWaiters.push(resolve));
+    }
+    if (trimmedTable) await track(settleLayout);
+    // Another video can have been picked during that wait.
+    return source && isLoaded() ? clipFacts(source.file) : whenLoaded();
+  }
+
+  /**
+   * Find out now which layout the browser uses, where the clip has two. A
+   * person has moved the video, and so settled it, long before extracting; a
+   * script extracts straight away, and would get every frame's number and time
+   * from the wrong one. The first frame fits both, so this looks at a middle
+   * one, at a time well inside a frame of either layout: the middle of a frame
+   * in one can be the edge between two in the other.
+   */
+  async function settleLayout(): Promise<void> {
+    const table = frameTable;
+    const trimmed = trimmedTable;
+    if (!table || !trimmed || typeof video.requestVideoFrameCallback !== 'function') return;
+    pausePlayback();
+    const resumeAt = video.currentTime;
+    const middle = Math.floor(table.count / 2);
+    const [from, to] = [table.startOf(middle), table.startOf(middle + 1)];
+    const edge = trimmed.startOf(trimmed.indexAt(from) + 1);
+    const target = edge - from > to - edge ? (from + edge) / 2 : (edge + to) / 2;
+    let painted: number | null = null;
+    let watching = true;
+    // Listening from before the seek: the frame can be painted before `seeked`.
+    const watch = (): void => {
+      video.requestVideoFrameCallback!((_now, metadata) => {
+        if (!watching) return;
+        painted = metadata?.mediaTime ?? painted;
+        watch();
+      });
+    };
+    try {
+      watch();
+      await seekTo(video, target, { timers });
+      if (painted !== null && frameTable === table && trimmedTable === trimmed) {
+        chooseLayout(table, trimmed, painted, target);
+      }
+      await seekTo(video, resumeAt, { timers });
+    } catch {
+      // No evidence: the file's layout stands.
+    } finally {
+      watching = false;
+    }
+  }
+
+  function getSettings(): ScriptSettings {
+    const line = timeline();
+    return {
+      format: settings.formatId,
+      quality: Math.round(settings.quality * 100),
+      maxEdge: settings.maxEdge,
+      colour: settings.colour,
+      mode: settings.mode,
+      interval: settings.intervalSeconds,
+      count: settings.frameCount,
+      fps: settings.fps,
+      // 0 is the start of the clip, even where its first frame shows later than that.
+      start: settings.rangeStart === 0 ? 0 : frameTimeAt(settings.rangeStart),
+      end: settings.rangeEnd > 0 ? Math.max(0, line.startOf(indexBefore(line, settings.rangeEnd))) : null,
+    };
+  }
+
+  /** The range `changes` asks for as the app holds it, or what is wrong with it. */
+  function rangeFrom(changes: Partial<ScriptSettings>): { start: number; end: number } | string {
+    if (!isLoaded()) return 'start and end need a loaded video: await ready() first';
+    const duration = clipDuration();
+    for (const name of ['start', 'end'] as const) {
+      const value = changes[name];
+      if (value && value > duration) return `${name} must be within the clip (${duration} s), not ${value}`;
+    }
+    const newRate = changes.fps !== undefined && changes.fps !== settings.fps;
+    const line = newRate ? gridTimeline(changes.fps!, duration) : timeline();
+    const start =
+      changes.start === undefined ? settings.rangeStart : changes.start === 0 ? 0 : snapToFrame(line, changes.start);
+    // As when the start is set by hand: an end that followed the old start is stale.
+    const follows = (changes.mode ?? settings.mode) === 'every-frame' && changes.end === undefined;
+    const end =
+      changes.end === undefined ? (follows ? 0 : settings.rangeEnd) : changes.end === null ? 0 : snapToFrame(line, changes.end);
+    if (end > 0 && start >= end) return 'start must be before end';
+    return { start, end };
+  }
+
+  function setSettings(changes: Partial<ScriptSettings>): ScriptSettings {
+    if (working > 0) throw new Error('Settings cannot change during a run: await it first');
+    const problems = settingsProblems(changes);
+    if (problems.length === 0) {
+      if (changes.colour === 'p3' && !wideColour) problems.push('colour p3 is not supported by this browser');
+      const range = 'start' in changes || 'end' in changes ? rangeFrom(changes) : null;
+      if (typeof range === 'string') problems.push(range);
+      else if (problems.length === 0) {
+        Object.assign(settings, toAppSettings(changes));
+        if (changes.fps !== undefined) writeFps(changes.fps);
+        if (range) {
+          settings.rangeStart = range.start;
+          settings.rangeEnd = range.end;
+        }
+        // Also shortens a range too long for every-frame mode.
+        renderSettings();
+      }
+    }
+    if (problems.length > 0) throw new TypeError(`Invalid settings: ${problems.join('; ')}`);
+    return getSettings();
+  }
+
+  async function extract(): Promise<ExtractSummary> {
+    await whenLoaded();
+    let summary: ExtractSummary | null = null;
+    let refusal: string | null = null;
+    await track(async () => {
+      if (!isRangeValid()) refusal = 'Start must be before end';
+      else if (store.isFull) refusal = `Frame limit reached (${store.count})`;
+      else {
+        await wake();
+        summary = await runExtraction();
+      }
+    });
+    // A run that broke has said why in the toast.
+    if (!summary) throw new Error(refusal ?? el.toast.textContent ?? 'Extraction failed');
+    return summary;
+  }
+
+  function frameById(id: string): Frame {
+    const frame = store.get(id);
+    if (!frame) throw new Error(`No frame ${id} in the gallery`);
+    return frame;
+  }
+
+  const script: ScriptApi = Object.freeze({
+    version: 1,
+    ready: whenLoaded,
+    getClip: () => (source && isLoaded() ? clipFacts(source.file) : null),
+    getSettings,
+    setSettings,
+    extract,
+    getFrames: () => store.all.map(scriptFrame),
+    getFrame: async (id: string) => {
+      const frame = frameById(id);
+      return { ...scriptFrame(frame), base64: await toBase64(frame.blob) };
+    },
+    getBlob: (id: string) => frameById(id).blob,
+  });
+
+  /* ---------------------------------------------------------------- */
   /* Init                                                              */
   /* ---------------------------------------------------------------- */
 
@@ -2541,6 +2805,7 @@ export function createApp(deps: UiDeps): AppHandle {
   return {
     store,
     settings,
+    script,
     async whenIdle(): Promise<void> {
       await busy;
       await sharing?.done;

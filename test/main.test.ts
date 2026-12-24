@@ -219,8 +219,28 @@ describe('bootstrap', () => {
 
     expect(app.store.count).toBe(0);
     expect(app.settings.formatId).toBe('jpeg');
+    expect(window.gitframe).toBe(app.script);
     expect(document.getElementById('workspace')!.hidden).toBe(true);
 
     app.destroy();
+  });
+
+  it('starts with the settings in the link, and says which it could not use', () => {
+    mountMarkup(document);
+    patchVideo(document.getElementById('video') as HTMLVideoElement);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    window.history.replaceState(null, '', '/?format=png&maxEdge=720&quality=850&utm_source=x');
+
+    const app = bootstrap(document);
+
+    expect(app.settings).toMatchObject({ formatId: 'png', maxEdge: 720, quality: 1 });
+    expect(document.querySelector('#format-group .is-active')!.textContent).toBe('PNG');
+    expect(warn.mock.calls).toEqual([
+      ['GitFrame link ignored a setting: quality must be a whole number from 30 to 100, not 850'],
+    ]);
+
+    app.destroy();
+    warn.mockRestore();
+    window.history.replaceState(null, '', '/');
   });
 });

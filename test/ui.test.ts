@@ -12,6 +12,7 @@ import { createApp, type AppHandle, type ShareCandidate, type ShareOutcome, type
 import { FakeCanvas } from './helpers/fakes.js';
 import type { Frame } from '../src/lib/store.js';
 import { mountMarkup, patchVideo, setFiles, tick, type FakeMedia } from './helpers/dom.js';
+import { readZip } from './helpers/zip.js';
 
 /**
  * Timers the test drives by hand, so a window that lapses on its own can be
@@ -2537,6 +2538,8 @@ describe('gallery with frames from several videos', () => {
       ext: 'jpg',
       videoKey,
       source,
+      quality: 1,
+      colour: 'srgb',
       signature: 'sig',
       sharpness,
     });
@@ -3073,19 +3076,17 @@ describe('sharpness in the gallery', () => {
   });
 });
 
-/** Pull the entry names out of a store-only archive by walking its local headers. */
+/**
+ * The names of the images in an exported ZIP. Every one of them ends with a
+ * manifest that lists exactly those images, which is checked here.
+ */
 async function readZipNames(blob: Blob): Promise<string[]> {
-  const data = new Uint8Array(await blob.arrayBuffer());
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const names: string[] = [];
-  let cursor = 0;
-  while (cursor + 30 <= data.length && view.getUint32(cursor, true) === 0x04034b50) {
-    const size = view.getUint32(cursor + 18, true);
-    const nameLength = view.getUint16(cursor + 26, true);
-    const extraLength = view.getUint16(cursor + 28, true);
-    names.push(new TextDecoder().decode(data.slice(cursor + 30, cursor + 30 + nameLength)));
-    cursor += 30 + nameLength + extraLength + size;
-  }
+  const entries = await readZip(blob);
+  const last = entries.pop()!;
+  expect(last.name).toBe('manifest.json');
+  const names = entries.map((entry) => entry.name);
+  const manifest = JSON.parse(new TextDecoder().decode(last.data)) as { files: Array<{ file: string }> };
+  expect(manifest.files.map((each) => each.file)).toEqual(names);
   return names;
 }
 
