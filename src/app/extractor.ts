@@ -13,7 +13,6 @@
 import type { ImageFormat } from '../lib/format.js';
 import { qualityFor } from '../lib/format.js';
 import { fitToMaxEdge, type Size } from '../lib/scale.js';
-import { type RGBAImage, SHARPNESS_MAX_EDGE, sharpnessScore } from '../lib/sharpness.js';
 
 /** The slice of HTMLVideoElement this module needs. */
 export interface VideoLike {
@@ -283,7 +282,7 @@ export interface Canvas2dLike {
   imageSmoothingQuality?: 'low' | 'medium' | 'high';
   drawImage(source: never, dx: number, dy: number, dw: number, dh: number): void;
   clearRect(x: number, y: number, w: number, h: number): void;
-  getImageData(sx: number, sy: number, sw: number, sh: number): RGBAImage;
+  getImageData(sx: number, sy: number, sw: number, sh: number): { readonly colorSpace?: string };
   /** Where the browser has it: what the context was actually created with. */
   getContextAttributes?(): { readonly colorSpace?: string };
 }
@@ -294,18 +293,13 @@ export type CanvasColourSpace = 'srgb' | 'display-p3';
 export interface CanvasLike {
   width: number;
   height: number;
-  getContext(
-    contextId: '2d',
-    options?: { readonly colorSpace?: CanvasColourSpace; readonly willReadFrequently?: boolean },
-  ): Canvas2dLike | null;
+  getContext(contextId: '2d', options?: { readonly colorSpace?: CanvasColourSpace }): Canvas2dLike | null;
   toBlob(callback: (blob: Blob | null) => void, type?: string, quality?: number): void;
 }
 
 export interface RenderResult {
   readonly blob: Blob;
   readonly size: Size;
-  /** 0–100 (see lib/sharpness.ts), or `null` when it could not be measured. */
-  readonly sharpness: number | null;
   /** A small JPEG of the frame for gallery tiles, or `null` when none was made. */
   readonly thumb: Blob | null;
 }
@@ -356,8 +350,7 @@ export function supportsWideColour(createCanvas: () => CanvasLike = defaultCanva
     if (!ctx) return false;
     const attributes = ctx.getContextAttributes?.();
     if (attributes) return attributes.colorSpace === 'display-p3';
-    const pixels = ctx.getImageData(0, 0, 1, 1) as RGBAImage & { readonly colorSpace?: string };
-    return pixels.colorSpace === 'display-p3';
+    return ctx.getImageData(0, 0, 1, 1).colorSpace === 'display-p3';
   } catch {
     return false;
   }
@@ -376,34 +369,14 @@ function defaultCanvasFactory(): CanvasLike {
  *
  * Reusing one canvas matters: allocating a fresh one per frame is what makes
  * long extraction runs stutter and eventually get the tab killed on iOS.
- *
- * Sharpness is measured on a second canvas, also reused, at a fixed size —
- * scoring the output canvas would make the score depend on the export-size
- * setting. It is created on the first render rather than up front.
  */
 export function createCanvasRenderer(options: RendererOptions): FrameRenderer {
   const factory = options.createCanvas ?? defaultCanvasFactory;
   const canvas = factory();
-  let analysisCanvas: CanvasLike | null = null;
   let thumbCanvas: CanvasLike | null = null;
   const thumbEdge = options.thumbEdge ?? 0;
   const quality = qualityFor(options.format, options.quality);
   const contextOptions = options.colourSpace === 'display-p3' ? { colorSpace: options.colourSpace } : undefined;
-
-  /** Draw the frame at scoring size. Returns the context to read it back from, or null. */
-  function drawForSharpness(video: VideoLike, source: Size): { ctx: Canvas2dLike; size: Size } | null {
-    const size = fitToMaxEdge(source, SHARPNESS_MAX_EDGE);
-    analysisCanvas ??= factory();
-    analysisCanvas.width = size.width;
-    analysisCanvas.height = size.height;
-    // Read back for every frame, so it is kept where reading is cheap. The
-    // output and thumbnail canvases are only drawn and encoded.
-    const ctx = analysisCanvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(video as never, 0, 0, size.width, size.height);
-    return { ctx, size };
-  }
 
   /** Scale the frame already on the output canvas down to a thumbnail. */
   async function makeThumb(size: Size): Promise<Blob | null> {
@@ -442,29 +415,13 @@ export function createCanvasRenderer(options: RendererOptions): FrameRenderer {
     ctx.clearRect(0, 0, size.width, size.height);
     ctx.drawImage(video as never, 0, 0, size.width, size.height);
 
-    // A score is a nice-to-have; failing to read pixels back must never cost
-    // the frame itself.
-    let scoring: { ctx: Canvas2dLike; size: Size } | null = null;
-    try {
-      scoring = drawForSharpness(video, sourceSize);
-    } catch {
-      // Unreadable video — keep the frame, drop the score.
-    }
-
     // From here on only the canvases are read, so the video is free to move.
     return async () => {
       // Started first: browsers that encode off the main thread do it while
-      // the score is worked out below.
+      // the thumbnail is made below.
       const encoded = new Promise<Blob | null>((resolve) => {
         canvas.toBlob(resolve, options.format.mime, quality);
       });
-
-      let sharpness: number | null = null;
-      try {
-        if (scoring) sharpness = sharpnessScore(scoring.ctx.getImageData(0, 0, scoring.size.width, scoring.size.height));
-      } catch {
-        // Tainted or unreadable canvas — keep the frame, drop the score.
-      }
 
       let thumb: Blob | null = null;
       try {
@@ -475,7 +432,7 @@ export function createCanvasRenderer(options: RendererOptions): FrameRenderer {
 
       const blob = await encoded;
       if (!blob) throw new Error('Could not encode frame');
-      return { blob, size, sharpness, thumb };
+      return { blob, size, thumb };
     };
   }
 
@@ -485,7 +442,7 @@ export function createCanvasRenderer(options: RendererOptions): FrameRenderer {
     // A 4K canvas is 33 MB, and one that is merely dropped keeps it until the
     // browser next collects garbage; one sized to nothing lets go at once.
     release: () => {
-      for (const each of [canvas, analysisCanvas, thumbCanvas]) {
+      for (const each of [canvas, thumbCanvas]) {
         if (!each) continue;
         each.width = 0;
         each.height = 0;
@@ -502,7 +459,6 @@ export interface CapturedFrame {
   readonly time: number;
   readonly blob: Blob;
   readonly size: Size;
-  readonly sharpness: number | null;
   readonly thumb: Blob | null;
 }
 

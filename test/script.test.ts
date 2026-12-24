@@ -130,7 +130,7 @@ describe('frameFacts', () => {
   const frame = (type: string, ext: string): Frame => ({
     id: 'f1', time: 0.05, frameTime: 1 / 30, frameIndex: 1, frameCount: 300, blob: new Blob(['abc'], { type }),
     url: 'blob:1', width: 720, height: 405, ext, quality: 0.85, colour: 'p3', videoKey: '4:a.mp4', source: 'a',
-    signature: '', sharpness: 40,
+    signature: '',
   });
 
   it('says what the browser wrote, not what it was asked for', () => {
@@ -339,8 +339,6 @@ describe('extract and the frames', () => {
     expect(summary.added[1]).toEqual({
       id: 'f2', clip: '4:My Clip.mp4', frameIndex: 15, frameCount: 300, startTime: 0.5, captureTime: expect.closeTo(15.5 / 30, 9),
       width: 720, height: 405, bytes: 8, format: 'jpeg', mime: 'image/jpeg', quality: 85, colour: 'srgb',
-      // The test canvas is one flat colour, which has no sharpness to measure.
-      sharpness: null,
     });
     expect(h.text('gallery-count')).toBe('4');
 
@@ -422,7 +420,7 @@ describe('the manifest in a ZIP', () => {
 
     const entries = await readZip(h.downloads[0]!);
     const manifest = JSON.parse(new TextDecoder().decode(entries.at(-1)!.data));
-    expect(manifest).toMatchObject({ generator: 'GitFrame', version: 1 });
+    expect(manifest).toMatchObject({ generator: 'GitFrame', version: 2 });
     expect(manifest.clips).toEqual([
       expect.objectContaining({ id: '4:Beach Day.mov', name: 'Beach Day.mov', duration: 10, fps: 30, frameCount: 300 }),
       expect.objectContaining({ id: '4:Dog.mp4', name: 'Dog.mp4', duration: 4, fps: 30, frameCount: 120 }),

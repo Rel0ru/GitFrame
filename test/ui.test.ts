@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// These tests drive the real capture and sharpness code over full-size frames
+// Some of these tests drive the real capture code over hundreds of frames
 // under jsdom. A CI runner sharing its cores with the other test files runs
 // them several times slower than a workstation (a test taking 1.1 s locally
 // took 5.07 s on CI), so the 5 s default is too tight.
@@ -10,7 +10,6 @@ vi.setConfig({ testTimeout: 20_000 });
 import type { TimerLike } from '../src/app/extractor.js';
 import { createApp, type AppHandle, type ShareCandidate, type ShareOutcome, type UiDeps } from '../src/app/ui.js';
 import { FakeCanvas } from './helpers/fakes.js';
-import type { Frame } from '../src/lib/store.js';
 import { mountMarkup, patchVideo, setFiles, tick, type FakeMedia } from './helpers/dom.js';
 import { readZip } from './helpers/zip.js';
 
@@ -1373,9 +1372,6 @@ describe('every-frame mode', () => {
     const h = setup({ duration, readFrameTiming: () => Promise.resolve({ fps, constant, frames: 1 }) });
     await h.loadVideo();
     await tick();
-    // These runs capture hundreds of frames; scoring each full-size test
-    // image for sharpness would dominate the run time and isn't under test.
-    h.canvas.context.imageData = () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 });
     h.click('mode-every');
     return h;
   }
@@ -2427,12 +2423,15 @@ describe('gallery', () => {
     expect(h.el('gallery').querySelectorAll('.tile.is-selected')).toHaveLength(1);
   });
 
-  it('re-orders existing tiles rather than rebuilding them', async () => {
+  it('fits an earlier frame in without rebuilding the tiles already there', async () => {
     const h = await withFrames(3);
-    const before = new Set(h.el('gallery').querySelectorAll('.tile__img'));
-    h.click('sort-sharp');
-    h.click('sort-time');
-    for (const img of h.el('gallery').querySelectorAll('.tile__img')) expect(before.has(img)).toBe(true);
+    const before = [...h.el('gallery').querySelectorAll('.tile__img')];
+    for (let i = 0; i < 3; i += 1) stepSecond(h, -1);
+    h.click('grab-btn');
+    await h.app.whenIdle();
+    const after = [...h.el('gallery').querySelectorAll('.tile__img')];
+    expect(after).toHaveLength(4);
+    after.slice(1).forEach((img, index) => expect(img).toBe(before[index]));
   });
 
   it('shows a thumbnail in the tile, not the full-size image', async () => {
@@ -2520,41 +2519,6 @@ describe('gallery with frames from several videos', () => {
     await h.loadVideos(['Bird.mov']);
     await grabAt(h, 0.5);
     expect(shown(h).filter((item) => item.includes('('))).toEqual(['Beach (1 frame)', 'Dog (1 frame)', 'Bird (1 frame)']);
-  });
-
-  it('sorts sharpest first within each video, never mixing videos', async () => {
-    const h = setup({ duration: 10 });
-    await h.loadVideos(['Beach.mov', 'Dog.mp4']);
-    const frame = (id: string, videoKey: string, source: string, time: number, sharpness: number | null): Frame => ({
-      id,
-      time,
-      frameTime: time,
-      frameIndex: 0,
-      frameCount: 1,
-      blob: new Blob(['x']),
-      url: `blob:${id}`,
-      width: 10,
-      height: 10,
-      ext: 'jpg',
-      videoKey,
-      source,
-      quality: 1,
-      colour: 'srgb',
-      signature: 'sig',
-      sharpness,
-    });
-    // The picked files hold 4 bytes each: their keys are size and name.
-    const beach = '4:Beach.mov';
-    h.app.store.addMany([
-      frame('a', beach, 'Beach', 1, 20),
-      frame('b', beach, 'Beach', 2, 90),
-      frame('c', '4:Dog.mp4', 'Dog', 1, 95),
-      frame('d', '4:Dog.mp4', 'Dog', 2, null),
-      frame('e', '4:Dog.mp4', 'Dog', 3, 50),
-    ]);
-    expect(shown(h)).toEqual(['Beach (2 frames)', '0:01.000', '0:02.000', 'Dog (3 frames)', '0:01.000', '0:02.000', '0:03.000']);
-    h.click('sort-sharp');
-    expect(shown(h)).toEqual(['Beach (2 frames)', '0:02.000', '0:01.000', 'Dog (3 frames)', '0:01.000', '0:03.000', '0:02.000']);
   });
 
   it('keeps the video names in place when a frame is selected, and drops one when its video is emptied', async () => {
@@ -2649,18 +2613,6 @@ describe('frame viewer', () => {
     expect(h.el<HTMLButtonElement>('viewer-next').disabled).toBe(true);
     h.click('viewer-prev');
     expect(h.el('viewer-title').textContent).toBe('0:02.000 · frame 61 / 300');
-  });
-
-  it('follows the gallery order when sorted by sharpness', async () => {
-    const h = await withFrames(2);
-    h.click('sort-sharp');
-    const order = [...h.el('gallery').querySelectorAll('.tile__time')].map((n) => n.textContent);
-    open(h, 0);
-    expect(h.el('viewer-title').textContent).toMatch(new RegExp(`^${order[0]} · frame \\d+ / 300$`));
-    expect(h.el('viewer-meta').textContent).toMatch(/^1 of 2 in the gallery/);
-    h.click('viewer-next');
-    expect(h.el('viewer-title').textContent).toMatch(new RegExp(`^${order[1]} · frame \\d+ / 300$`));
-    expect(h.el('viewer-meta').textContent).toMatch(/^2 of 2 in the gallery/);
   });
 
   it('pages with the arrow keys and closes on Escape', async () => {
@@ -2954,125 +2906,6 @@ describe('frame viewer', () => {
     const src = h.el<HTMLImageElement>('viewer-img').src;
     h.app.destroy();
     expect(h.revoked).toContain(src);
-  });
-});
-
-/** A sine grating: a short period is crisp detail, a long one is soft. */
-function grating(width: number, height: number, period: number): { data: Uint8ClampedArray; width: number; height: number } {
-  const data = new Uint8ClampedArray(width * height * 4);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const v = Math.round(127.5 + 127.5 * Math.sin((2 * Math.PI * (x + y)) / period));
-      const o = (y * width + x) * 4;
-      data[o] = v;
-      data[o + 1] = v;
-      data[o + 2] = v;
-      data[o + 3] = 255;
-    }
-  }
-  return { data, width, height };
-}
-
-describe('sharpness in the gallery', () => {
-  /** Three grabs at 0:01, 0:02, 0:03: soft, crisp, in between. */
-  async function withScoredFrames(): Promise<Harness> {
-    const h = setup({ duration: 10 });
-    await h.loadVideo();
-    const periods = [48, 3, 12];
-    let call = 0;
-    h.canvas.context.imageData = (_x, _y, w, hgt) => grating(w, hgt, periods[call++]!);
-    for (let i = 0; i < periods.length; i += 1) {
-      stepSecond(h);
-      h.click('grab-btn');
-      await h.app.whenIdle();
-    }
-    return h;
-  }
-
-  const tileTimes = (h: Harness): string[] =>
-    [...h.el('gallery').querySelectorAll('.tile__time')].map((n) => n.textContent ?? '');
-  const badges = (h: Harness): number[] =>
-    [...h.el('gallery').querySelectorAll('.tile__sharp')].map((n) => Number(n.textContent));
-
-  it('shows the score in the viewer', async () => {
-    const h = await withScoredFrames();
-    h.el('gallery').querySelectorAll<HTMLElement>('.tile__view')[1]!.click();
-    expect(h.el('viewer-meta').textContent).toMatch(/^\d of \d in the gallery · 1920×1080 · JPG · 8 B · sharpness \d+$/);
-  });
-
-  it('scores every captured frame and shows it on the tile', async () => {
-    const h = await withScoredFrames();
-    const scores = h.app.store.all.map((f) => f.sharpness!);
-    expect(scores.every((s) => Number.isInteger(s) && s >= 0 && s <= 100)).toBe(true);
-    expect(badges(h)).toEqual(scores);
-    // Crisp beats in-between beats soft.
-    expect(scores[1]!).toBeGreaterThan(scores[2]!);
-    expect(scores[2]!).toBeGreaterThan(scores[0]!);
-    const label = h.el('gallery').querySelectorAll('.tile')[1]!.getAttribute('aria-label');
-    expect(label).toBe(`Frame at 0:02.000, sharpness ${scores[1]} of 100`);
-  });
-
-  it('shows no badge when a frame could not be scored', async () => {
-    // The fake canvas hands back a flat grey frame by default: nothing to judge.
-    const h = setup({ duration: 10 });
-    await h.loadVideo();
-    h.click('grab-btn');
-    await h.app.whenIdle();
-    expect(h.app.store.all[0]!.sharpness).toBeNull();
-    expect(h.el('gallery').querySelector('.tile__sharp')).toBeNull();
-    expect(h.el('gallery').querySelector('.tile')!.getAttribute('aria-label')).toBe('Frame at 0:00.000');
-  });
-
-  it('starts in time order', async () => {
-    const h = await withScoredFrames();
-    expect(tileTimes(h)).toEqual(['0:01.000', '0:02.000', '0:03.000']);
-    expect(h.el('sort-time').getAttribute('aria-checked')).toBe('true');
-    expect(h.el('sort-sharp').getAttribute('aria-checked')).toBe('false');
-  });
-
-  it('reorders the view sharpest first, and back', async () => {
-    const h = await withScoredFrames();
-
-    h.click('sort-sharp');
-    expect(tileTimes(h)).toEqual(['0:02.000', '0:03.000', '0:01.000']);
-    const shown = badges(h);
-    expect([...shown].sort((a, b) => b - a)).toEqual(shown);
-    expect(h.el('sort-sharp').classList.contains('is-active')).toBe(true);
-    expect(h.el('sort-sharp').getAttribute('aria-checked')).toBe('true');
-    expect(h.el('sort-time').getAttribute('aria-checked')).toBe('false');
-
-    h.click('sort-time');
-    expect(tileTimes(h)).toEqual(['0:01.000', '0:02.000', '0:03.000']);
-    expect(h.el('sort-time').classList.contains('is-active')).toBe(true);
-  });
-
-  it('keeps sorting sharpest first as more frames arrive', async () => {
-    const h = await withScoredFrames();
-    h.click('sort-sharp');
-    // Softer than anything already grabbed, so it belongs at the end.
-    h.canvas.context.imageData = (_x, _y, w, hgt) => grating(w, hgt, 96);
-    stepSecond(h);
-    h.click('grab-btn');
-    await h.app.whenIdle();
-    expect(tileTimes(h)).toEqual(['0:02.000', '0:03.000', '0:01.000', '0:04.000']);
-  });
-
-  it('leaves the store, and so export numbering, in time order', async () => {
-    const h = await withScoredFrames();
-    h.click('sort-sharp');
-    expect(h.app.store.all.map((f) => Math.round(f.time * 30 - 0.5))).toEqual([30, 60, 90]);
-
-    h.click('download-zip');
-    await h.app.whenIdle();
-    const names = await readZipNames(h.downloads[0]!.blob);
-    expect(names.map((n) => n.replace(/^.*_(\d+)_.*$/, '$1'))).toEqual(['001', '002', '003']);
-  });
-
-  it('selects the tile that was tapped, whatever the order on screen', async () => {
-    const h = await withScoredFrames();
-    h.click('sort-sharp');
-    h.el('gallery').querySelector<HTMLElement>('.tile')!.click();
-    expect(h.app.store.all.filter((f) => h.app.store.isSelected(f.id)).map((f) => Math.round(f.time * 30 - 0.5))).toEqual([60]);
   });
 });
 

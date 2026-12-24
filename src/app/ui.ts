@@ -38,7 +38,6 @@ import {
   toBase64,
 } from '../lib/script.js';
 import { shareParts } from '../lib/share.js';
-import { bySharpness } from '../lib/sharpness.js';
 import { FrameStore, type Frame } from '../lib/store.js';
 import { TapTracker } from '../lib/taps.js';
 import {
@@ -256,8 +255,6 @@ export function createApp(deps: UiDeps): AppHandle {
     undoBar: must<HTMLElement>(doc, 'undo-bar'),
     undoText: must<HTMLElement>(doc, 'undo-text'),
     undoBtn: must<HTMLButtonElement>(doc, 'undo-btn'),
-    sortTime: must<HTMLButtonElement>(doc, 'sort-time'),
-    sortSharp: must<HTMLButtonElement>(doc, 'sort-sharp'),
     deleteSelected: must<HTMLButtonElement>(doc, 'delete-selected'),
     clearAll: must<HTMLButtonElement>(doc, 'clear-all'),
     downloadZip: must<HTMLButtonElement>(doc, 'download-zip'),
@@ -1326,7 +1323,6 @@ export function createApp(deps: UiDeps): AppHandle {
     width: number,
     height: number,
     signature: string,
-    sharpness: number | null,
     thumb: Blob | null,
   ): Frame {
     return {
@@ -1345,7 +1341,6 @@ export function createApp(deps: UiDeps): AppHandle {
       videoKey,
       source: baseName,
       signature,
-      sharpness,
     };
   }
 
@@ -1463,9 +1458,9 @@ export function createApp(deps: UiDeps): AppHandle {
     el.grabBtn.disabled = true;
     const renderer = makeRenderer(settings.maxEdge, THUMB_MAX_EDGE);
     try {
-      const { blob, size, sharpness, thumb } = await renderer.render(video);
+      const { blob, size, thumb } = await renderer.render(video);
       const added = store.add(
-        toFrame(playhead, at, blob, size.width, size.height, candidate.signature, sharpness, thumb),
+        toFrame(playhead, at, blob, size.width, size.height, candidate.signature, thumb),
       );
       toast(added ? `Grabbed ${formatTimecode(candidate.frameTime)}` : 'Frame limit reached');
     } catch (error) {
@@ -1584,7 +1579,6 @@ export function createApp(deps: UiDeps): AppHandle {
               captured.size.width,
               captured.size.height,
               signature,
-              captured.sharpness,
               captured.thumb,
             ),
           );
@@ -1683,37 +1677,6 @@ export function createApp(deps: UiDeps): AppHandle {
   /* Gallery                                                           */
   /* ---------------------------------------------------------------- */
 
-  /** Display order only — the store, and so export numbering, stays in time order. */
-  let sortBySharpness = false;
-
-  function renderSort(): void {
-    el.sortTime.classList.toggle('is-active', !sortBySharpness);
-    el.sortSharp.classList.toggle('is-active', sortBySharpness);
-    el.sortTime.setAttribute('aria-checked', sortBySharpness ? 'false' : 'true');
-    el.sortSharp.setAttribute('aria-checked', sortBySharpness ? 'true' : 'false');
-  }
-
-  /**
-   * Frames in the order the gallery shows them: each video's frames together,
-   * videos in the order they were picked (as the store keeps them), and each
-   * video's frames by time or sharpest first. Sharpest first stays within a
-   * video: scores from different videos aren't comparable.
-   */
-  function displayOrder(): readonly Frame[] {
-    return sortBySharpness ? videoGroups(store.all).flatMap((group) => bySharpness(group)) : store.all;
-  }
-
-  /** Frames in store order, split into one run per video. */
-  function videoGroups(frames: readonly Frame[]): Frame[][] {
-    const groups: Frame[][] = [];
-    for (const frame of frames) {
-      const last = groups[groups.length - 1];
-      if (last && last[0]!.videoKey === frame.videoKey) last.push(frame);
-      else groups.push([frame]);
-    }
-    return groups;
-  }
-
   interface TileParts {
     readonly item: HTMLLIElement;
     readonly tile: HTMLButtonElement;
@@ -1770,10 +1733,7 @@ export function createApp(deps: UiDeps): AppHandle {
     tile.type = 'button';
     tile.className = 'tile';
     tile.dataset.id = frame.id;
-    const label =
-      frame.sharpness === null
-        ? `Frame at ${formatTimecode(frame.frameTime)}`
-        : `Frame at ${formatTimecode(frame.frameTime)}, sharpness ${frame.sharpness} of 100`;
+    const label = `Frame at ${formatTimecode(frame.frameTime)}`;
     tile.setAttribute('aria-label', label);
 
     const img = doc.createElement('img');
@@ -1794,13 +1754,6 @@ export function createApp(deps: UiDeps): AppHandle {
     check.setAttribute('aria-hidden', 'true');
 
     tile.append(img, time, check);
-    if (frame.sharpness !== null) {
-      const sharp = doc.createElement('span');
-      sharp.className = 'tile__sharp';
-      sharp.textContent = String(frame.sharpness);
-      sharp.setAttribute('aria-hidden', 'true');
-      tile.appendChild(sharp);
-    }
 
     const view = doc.createElement('button');
     view.type = 'button';
@@ -1860,17 +1813,16 @@ export function createApp(deps: UiDeps): AppHandle {
         ? `Download ${selected} selected`
         : `Download all ${frames.length}`;
 
-    const ordered = displayOrder();
     // With frames from more than one video, each video's run starts with its name.
-    const first = ordered[0];
-    const several = first !== undefined && ordered.some((frame) => frame.videoKey !== first.videoKey);
+    const first = frames[0];
+    const several = first !== undefined && frames.some((frame) => frame.videoKey !== first.videoKey);
     const perVideo = new Map<string, number>();
-    for (const frame of ordered) perVideo.set(frame.videoKey, (perVideo.get(frame.videoKey) ?? 0) + 1);
+    for (const frame of frames) perVideo.set(frame.videoKey, (perVideo.get(frame.videoKey) ?? 0) + 1);
     const live = new Set<string>();
     const liveHeaders = new Set<string>();
     const items: HTMLLIElement[] = [];
     let previousVideo: string | null = null;
-    for (const frame of ordered) {
+    for (const frame of frames) {
       if (several && frame.videoKey !== previousVideo) {
         let header = headers.get(frame.videoKey);
         if (!header) {
@@ -1921,18 +1873,6 @@ export function createApp(deps: UiDeps): AppHandle {
     const tile = target?.closest?.('.tile') as HTMLElement | null;
     const id = tile?.dataset?.id;
     if (id) store.toggleSelection(id);
-  });
-
-  on(el.sortTime, 'click', () => {
-    sortBySharpness = false;
-    renderSort();
-    renderGallery(store.all);
-  });
-
-  on(el.sortSharp, 'click', () => {
-    sortBySharpness = true;
-    renderSort();
-    renderGallery(store.all);
   });
 
   on(el.selectAll, 'click', () => {
@@ -2117,7 +2057,7 @@ export function createApp(deps: UiDeps): AppHandle {
 
   function viewerFrame(): { frame: Frame; index: number; frames: readonly Frame[] } | null {
     if (viewerId === null) return null;
-    const frames = displayOrder();
+    const frames = store.all;
     const index = frames.findIndex((frame) => frame.id === viewerId);
     const frame = frames[index];
     return frame ? { frame, index, frames } : null;
@@ -2135,11 +2075,10 @@ export function createApp(deps: UiDeps): AppHandle {
     renderPicture();
 
     el.viewerTitle.textContent = `${formatTimecode(frame.frameTime)} · frame ${frame.frameIndex + 1} / ${frame.frameCount}`;
-    const sharpness = frame.sharpness === null ? '' : ` · sharpness ${frame.sharpness}`;
     const saved = store.isSaved(frame.id) ? ' · saved' : '';
     el.viewerMeta.textContent =
       `${index + 1} of ${frames.length} in the gallery · ${frame.width}×${frame.height} · ` +
-      `${frame.ext.toUpperCase()} · ${formatBytes(frame.blob.size)}${sharpness}${saved}`;
+      `${frame.ext.toUpperCase()} · ${formatBytes(frame.blob.size)}${saved}`;
     el.viewerPrev.disabled = index === 0;
     el.viewerNext.disabled = index === frames.length - 1;
     const isSelected = store.isSelected(frame.id);
@@ -2780,7 +2719,7 @@ export function createApp(deps: UiDeps): AppHandle {
   }
 
   const script: ScriptApi = Object.freeze({
-    version: 1,
+    version: 2,
     ready: whenLoaded,
     getClip: () => (source && isLoaded() ? clipFacts(source.file) : null),
     getSettings,

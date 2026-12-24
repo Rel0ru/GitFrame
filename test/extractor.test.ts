@@ -13,42 +13,18 @@ import {
   PRESENT_TIMEOUT_MS,
   waitForPresentedFrame,
 } from '../src/app/extractor.js';
-import type { RGBAImage } from '../src/lib/sharpness.js';
 import { formatById } from '../src/lib/format.js';
-import { SHARPNESS_MAX_EDGE } from '../src/lib/sharpness.js';
 import { FakeCanvas, FakeVideo, flush, inertTimers, instantTimers } from './helpers/fakes.js';
 
 const noYield = (): Promise<void> => Promise.resolve();
-
-/** The renderer's first canvas is the output; any later one is for scoring sharpness. */
-function canvasPair(output = new FakeCanvas(), analysis = new FakeCanvas()) {
-  const factory = vi.fn((): FakeCanvas => (factory.mock.calls.length === 1 ? output : analysis));
-  return { output, analysis, factory };
-}
 
 function makeRenderer(canvas = new FakeCanvas(), maxEdge = 0) {
   return createCanvasRenderer({
     format: formatById('jpeg'),
     quality: 0.8,
     maxEdge,
-    createCanvas: canvasPair(canvas).factory,
+    createCanvas: () => canvas,
   });
-}
-
-/** Vertical stripes one pixel wide: as sharp as an image gets along x. */
-function stripes(width: number, height: number): RGBAImage {
-  const data = new Uint8ClampedArray(width * height * 4);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const v = Math.floor(x / 2) % 2 === 0 ? 20 : 235;
-      const o = (y * width + x) * 4;
-      data[o] = v;
-      data[o + 1] = v;
-      data[o + 2] = v;
-      data[o + 3] = 255;
-    }
-  }
-  return { data, width, height };
 }
 
 describe('waitForEvent', () => {
@@ -297,9 +273,9 @@ describe('seekTo and the presented frame', () => {
 });
 
 describe('thumbnails', () => {
-  /** Output, sharpness and thumbnail canvases, in the order the renderer asks for them. */
-  function trio(thumbOptions: ConstructorParameters<typeof FakeCanvas>[0] = {}) {
-    const canvases = [new FakeCanvas(), new FakeCanvas(), new FakeCanvas(thumbOptions)];
+  /** Output and thumbnail canvases, in the order the renderer asks for them. */
+  function pair(thumbOptions: ConstructorParameters<typeof FakeCanvas>[0] = {}) {
+    const canvases = [new FakeCanvas(), new FakeCanvas(thumbOptions)];
     let next = 0;
     return { canvases, factory: (): FakeCanvas => canvases[next++]! };
   }
@@ -313,18 +289,18 @@ describe('thumbnails', () => {
     }).render(video);
 
   it('makes a small JPEG from the frame already drawn', async () => {
-    const { canvases, factory } = trio();
+    const { canvases, factory } = pair();
     const { thumb, blob } = await render(factory);
     expect(blob.type).toBe('image/png');
     expect(thumb!.type).toBe('image/jpeg');
-    expect(canvases[2]!.width).toBe(512);
-    expect(canvases[2]!.height).toBe(288);
-    expect(canvases[2]!.context.draws).toEqual([{ dw: 512, dh: 288 }]);
-    expect(canvases[2]!.context.imageSmoothingQuality).toBe('high');
+    expect(canvases[1]!.width).toBe(512);
+    expect(canvases[1]!.height).toBe(288);
+    expect(canvases[1]!.context.draws).toEqual([{ dw: 512, dh: 288 }]);
+    expect(canvases[1]!.context.imageSmoothingQuality).toBe('high');
   });
 
   it('reuses one thumbnail canvas across frames', async () => {
-    const { factory } = trio();
+    const { factory } = pair();
     const made = vi.fn(factory);
     const renderer = createCanvasRenderer({
       format: formatById('jpeg'),
@@ -335,7 +311,7 @@ describe('thumbnails', () => {
     });
     await renderer.render(new FakeVideo());
     await renderer.render(new FakeVideo());
-    expect(made).toHaveBeenCalledTimes(3);
+    expect(made).toHaveBeenCalledTimes(2);
   });
 
   it('makes none unless asked', async () => {
@@ -344,20 +320,20 @@ describe('thumbnails', () => {
   });
 
   it('makes none for an output that is already about thumbnail size', async () => {
-    const { factory } = trio();
+    const { factory } = pair();
     const { thumb } = await render(factory, new FakeVideo(), 720);
     expect(thumb).toBeNull();
   });
 
   it('keeps the frame when the thumbnail cannot be drawn or encoded', async () => {
     for (const broken of [{ noContext: true }, { nullBlob: true }]) {
-      const { factory } = trio(broken);
+      const { factory } = pair(broken);
       const result = await render(factory);
       expect(result.blob.size).toBeGreaterThan(0);
       expect(result.thumb).toBeNull();
     }
-    const { canvases, factory } = trio();
-    canvases[2]!.toBlob = () => {
+    const { canvases, factory } = pair();
+    canvases[1]!.toBlob = () => {
       throw new Error('encoder gone');
     };
     const result = await render(factory);
@@ -398,11 +374,11 @@ describe('createCanvasRenderer', () => {
     });
     const video = new FakeVideo({ videoWidth: 3840, videoHeight: 2160 });
     await renderer.render(video);
-    // The output, the sharpness analysis and the thumbnail.
-    expect(canvases.map((canvas) => canvas.width > 0)).toEqual([true, true, true]);
+    // The output and the thumbnail.
+    expect(canvases.map((canvas) => canvas.width > 0)).toEqual([true, true]);
 
     renderer.release!();
-    expect(canvases.map((canvas) => [canvas.width, canvas.height])).toEqual([[0, 0], [0, 0], [0, 0]]);
+    expect(canvases.map((canvas) => [canvas.width, canvas.height])).toEqual([[0, 0], [0, 0]]);
 
     expect((await renderer.render(video)).size).toEqual({ width: 3840, height: 2160 });
   });
@@ -433,8 +409,8 @@ describe('createCanvasRenderer', () => {
     expect(canvas.lastType).toBe('image/png');
   });
 
-  it('reuses its canvases across frames instead of allocating per frame', async () => {
-    const { factory } = canvasPair();
+  it('reuses its canvas across frames instead of allocating per frame', async () => {
+    const factory = vi.fn(() => new FakeCanvas());
     const renderer = createCanvasRenderer({
       format: formatById('jpeg'),
       quality: 0.9,
@@ -445,53 +421,7 @@ describe('createCanvasRenderer', () => {
     await renderer.render(video);
     await renderer.render(video);
     await renderer.render(video);
-    // One output canvas, one analysis canvas — no more however many frames.
-    expect(factory).toHaveBeenCalledTimes(2);
-  });
-
-  it('scores sharpness at a fixed size, independent of the output size', async () => {
-    const { analysis, factory } = canvasPair(new FakeCanvas(), new FakeCanvas({ imageData: (_x, _y, w, h) => stripes(w, h) }));
-    const renderer = createCanvasRenderer({
-      format: formatById('jpeg'),
-      quality: 0.8,
-      maxEdge: 720,
-      createCanvas: factory,
-    });
-
-    const { size, sharpness } = await renderer.render(new FakeVideo({ videoWidth: 3840, videoHeight: 2160 }));
-
-    expect(size).toEqual({ width: 720, height: 405 });
-    expect(analysis.width).toBe(SHARPNESS_MAX_EDGE);
-    expect(analysis.height).toBe(576);
-    expect(analysis.context.draws).toEqual([{ dw: 1024, dh: 576 }]);
-    expect(sharpness).toBeGreaterThan(50);
-  });
-
-  it('reports no score for a frame with no detail', async () => {
-    // FakeCanvas hands back a uniform grey frame by default.
-    const { sharpness } = await makeRenderer().render(new FakeVideo());
-    expect(sharpness).toBeNull();
-  });
-
-  it('keeps the frame when pixels cannot be read back for scoring', async () => {
-    const unreadable = new FakeCanvas({
-      imageData: () => {
-        throw new Error('SecurityError: tainted canvas');
-      },
-    });
-    const { factory } = canvasPair(new FakeCanvas(), unreadable);
-    const renderer = createCanvasRenderer({ format: formatById('jpeg'), quality: 0.8, maxEdge: 0, createCanvas: factory });
-    const result = await renderer.render(new FakeVideo());
-    expect(result.blob.size).toBeGreaterThan(0);
-    expect(result.sharpness).toBeNull();
-  });
-
-  it('keeps the frame when the analysis canvas has no 2D context', async () => {
-    const { factory } = canvasPair(new FakeCanvas(), new FakeCanvas({ noContext: true }));
-    const renderer = createCanvasRenderer({ format: formatById('jpeg'), quality: 0.8, maxEdge: 0, createCanvas: factory });
-    const result = await renderer.render(new FakeVideo());
-    expect(result.blob.size).toBeGreaterThan(0);
-    expect(result.sharpness).toBeNull();
+    expect(factory).toHaveBeenCalledTimes(1);
   });
 
   it('fails clearly when dimensions are not known yet', async () => {
@@ -529,23 +459,19 @@ describe('wide colour', () => {
   });
 
   it('falls back to asking the pixels when the context cannot describe itself', () => {
-    const canvas = new FakeCanvas({ imageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h, colorSpace: 'display-p3' }) as never });
+    const canvas = new FakeCanvas({ pixelColourSpace: 'display-p3' });
     expect(supportsWideColour(() => canvas)).toBe(true);
     expect(supportsWideColour(() => new FakeCanvas())).toBe(false);
   });
 
   it('draws the saved frame and its thumbnail in Display P3 when asked, and nothing special otherwise', async () => {
     const output = new FakeCanvas();
-    const others = new FakeCanvas();
+    const thumb = new FakeCanvas();
     let made = 0;
-    const factory = () => (made++ === 0 ? output : others);
+    const factory = () => (made++ === 0 ? output : thumb);
     await createCanvasRenderer({ format: formatById('jpeg'), quality: 0.9, maxEdge: 0, thumbEdge: 256, colourSpace: 'display-p3', createCanvas: factory }).render(new FakeVideo());
     expect(output.colourSpaces).toEqual(['display-p3']);
-    // The scoring canvas stays standard; the thumbnail matches the frame.
-    expect(others.colourSpaces).toEqual([undefined, 'display-p3']);
-    // Only the scoring canvas is read back.
-    expect(output.readOften).toEqual([false]);
-    expect(others.readOften).toEqual([true, false]);
+    expect(thumb.colourSpaces).toEqual(['display-p3']);
 
     const plain = new FakeCanvas();
     await createCanvasRenderer({ format: formatById('jpeg'), quality: 0.9, maxEdge: 0, createCanvas: () => plain }).render(new FakeVideo());
@@ -615,7 +541,7 @@ describe('extractFrames', () => {
           captured.push(video.currentTime);
           return () =>
             new Promise((resolve) => {
-              pending.push(() => resolve({ blob: new Blob(['x']), size: { width: 1, height: 1 }, sharpness: null, thumb: null }));
+              pending.push(() => resolve({ blob: new Blob(['x']), size: { width: 1, height: 1 }, thumb: null }));
             });
         },
       };
@@ -727,7 +653,7 @@ describe('extractFrames', () => {
           suspended = true;
           throw new Error('seek stalled in the background');
         }
-        return { blob: new Blob(['x']), size: { width: 10, height: 10 }, sharpness: null, thumb: null };
+        return { blob: new Blob(['x']), size: { width: 10, height: 10 }, thumb: null };
       },
     };
     const result = await extractFrames({
@@ -771,7 +697,7 @@ describe('extractFrames', () => {
       render: async () => {
         call += 1;
         if (call === 2) throw new Error('decode blew up');
-        return { blob: new Blob(['x']), size: { width: 10, height: 10 }, sharpness: call * 10, thumb: null };
+        return { blob: new Blob(['x']), size: { width: 10, height: 10 }, thumb: null };
       },
     };
 
@@ -788,7 +714,7 @@ describe('extractFrames', () => {
     expect(result.failures[0]).toBeInstanceOf(ExtractionError);
     expect(result.failures[0]!.time).toBe(2);
     expect(result.failures[0]!.message).toBe('decode blew up');
-    expect(result.frames.map((frame) => frame.sharpness)).toEqual([10, 30]);
+    expect(result.frames.map((frame) => frame.time)).toEqual([1, 3]);
     expect(result.cancelled).toBe(false);
   });
 

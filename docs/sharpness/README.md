@@ -1,5 +1,9 @@
 # Sharpness, reimagined
 
+> The app no longer scores sharpness. These notes describe it as it was up to
+> commit `a140672`; `experiments/check_against_app.mjs` and
+> `experiments/browser/bench.ts` need a checkout of that commit to run.
+
 Five directions the sharpness feature can take, each one we would build, each
 resting on measurements made for this write-up. A sixth (merging frames into
 a sharper still) was built as a prototype, measured, and dropped. How they
