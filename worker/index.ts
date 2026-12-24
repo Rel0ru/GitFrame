@@ -38,7 +38,7 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Resource-Policy': 'same-origin',
   // Explicitly turn off everything the app never uses.
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), interest-cohort=()',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   /*
    * Nothing about a session should outlive it — not on the device, not in a
    * proxy. The whole payload is a few tens of kilobytes, so re-fetching it

@@ -148,6 +148,8 @@ export class FakeCanvas implements CanvasLike {
   readonly sizes: Array<{ width: number; height: number }> = [];
   /** The colour space each getContext() asked for (undefined: none given). */
   readonly colourSpaces: Array<string | undefined> = [];
+  /** Whether each getContext() said the canvas would be read back often. */
+  readonly readOften: boolean[] = [];
 
   constructor(private readonly options: FakeCanvasOptions = {}) {
     if (options.imageData) this.context.imageData = options.imageData;
@@ -156,9 +158,10 @@ export class FakeCanvas implements CanvasLike {
     }
   }
 
-  getContext(_contextId: '2d', options?: { readonly colorSpace?: string }): Canvas2dLike | null {
+  getContext(_contextId: '2d', options?: { readonly colorSpace?: string; readonly willReadFrequently?: boolean }): Canvas2dLike | null {
     this.sizes.push({ width: this.width, height: this.height });
     this.colourSpaces.push(options?.colorSpace);
+    this.readOften.push(options?.willReadFrequently ?? false);
     return this.options.noContext ? null : this.context;
   }
 

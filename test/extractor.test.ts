@@ -543,6 +543,9 @@ describe('wide colour', () => {
     expect(output.colourSpaces).toEqual(['display-p3']);
     // The scoring canvas stays standard; the thumbnail matches the frame.
     expect(others.colourSpaces).toEqual([undefined, 'display-p3']);
+    // Only the scoring canvas is read back.
+    expect(output.readOften).toEqual([false]);
+    expect(others.readOften).toEqual([true, false]);
 
     const plain = new FakeCanvas();
     await createCanvasRenderer({ format: formatById('jpeg'), quality: 0.9, maxEdge: 0, createCanvas: () => plain }).render(new FakeVideo());
