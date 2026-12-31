@@ -14,6 +14,10 @@ npm run coverage   # vitest with thresholds: 90% lines/statements/functions, 85%
 npm run build
 ```
 
+`overrides` in `package.json` lifts the `ws` that miniflare (part of Wrangler)
+pins at 8.23.1 to the patched 8.23.4. It can go once `npm view miniflare
+dependencies.ws` says 8.23.4 or later.
+
 ## Deploy
 
 The repo is `Rel0ru/GitFrame`. Merging to `main` deploys: the push runs
