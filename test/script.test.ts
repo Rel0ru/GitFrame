@@ -195,6 +195,38 @@ describe('ready and getClip', () => {
     expect(h.api.getClip()!.name).toBe('good.mp4');
   });
 
+  it('rejects a video whose sound plays but whose picture the browser can\'t decode', async () => {
+    const h = setup();
+    h.media.setSize(0, 0);
+    h.pick('hevc.mov');
+    h.metadata();
+    const waiting = expect(h.api.ready()).rejects.toThrow("can't show that video's format, probably HEVC");
+    await tick();
+    expect(h.api.getClip()).toBeNull();
+    h.video.dispatchEvent(new Event('loadeddata'));
+    await waiting;
+    expect(h.text('load-error')).toBe("This browser can't show that video's format, probably HEVC. Try a different video.");
+    expect(document.getElementById('workspace')!.hidden).toBe(true);
+    // Nothing left behind to play its sound.
+    expect(h.video.hasAttribute('src')).toBe(false);
+    await expect(h.api.extract()).rejects.toThrow('probably HEVC');
+    h.media.setSize(1920, 1080);
+    await h.load('good.mp4');
+    expect(h.api.getClip()!.name).toBe('good.mp4');
+  });
+
+  it.each(['resize', 'loadeddata'])('takes a video whose size the browser only knows by %s', async (event) => {
+    const h = setup();
+    h.media.setSize(0, 0);
+    h.pick('late.mov');
+    h.metadata();
+    const ready = h.api.ready();
+    h.media.setSize(1080, 1920);
+    h.video.dispatchEvent(new Event(event));
+    expect(await ready).toMatchObject({ width: 1080, height: 1920 });
+    expect(h.text('video-meta')).toBe('1080×1920 · 0:10');
+  });
+
   it('goes on to the next of several videos when one will not play', async () => {
     const h = setup();
     h.pick('bad.mp4', 'good.mp4');

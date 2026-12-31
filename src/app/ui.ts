@@ -883,7 +883,8 @@ export function createApp(deps: UiDeps): AppHandle {
   });
   on(el.nextVideo, 'animationend', () => el.nextVideo.classList.remove('is-tapped'));
 
-  on(video, 'loadedmetadata', () => {
+  /** Show what the browser found in the file, and count it as loaded once that includes a picture. */
+  function showMetadata(): void {
     el.scrub.max = String(Math.max(0.001, video.duration || 0));
     // To the millisecond, like the clock beside it: rounded to whole seconds a
     // 6.5 s clip read 0:07, which no frame of it ever reaches.
@@ -892,27 +893,54 @@ export function createApp(deps: UiDeps): AppHandle {
     el.videoMeta.textContent = `${video.videoWidth}×${video.videoHeight} · ${formatShortDuration(
       video.duration || 0,
     )}${position}`;
-    if (source) source.hasMetadata = true;
+    if (source && video.videoWidth > 0) source.hasMetadata = true;
     renderSettings();
     loadProgressed();
+  }
+  on(video, 'loadedmetadata', showMetadata);
+  // For a browser that only learns the size after the rest.
+  on(video, 'resize', () => {
+    if (source && !source.hasMetadata && video.videoWidth > 0) showMetadata();
+  });
+  /**
+   * A browser that can play a file's sound but not decode its picture loads it
+   * as sound alone, with no error (Chromium, given HEVC with an audio track).
+   * Judged here, when the first frame should be showing, and not from the
+   * metadata, so a browser that is late with the size isn't taken for one.
+   */
+  on(video, 'loadeddata', () => {
+    if (!source || source.hasMetadata) return;
+    if (video.videoWidth > 0) showMetadata();
+    else rejectVideo("this browser can't show its format, probably HEVC", "This browser can't show that video's format, probably HEVC");
   });
 
-  on(video, 'error', () => {
+  on(video, 'error', () => rejectVideo("it couldn't be decoded", "That file couldn't be decoded"));
+
+  /** Give up on the video being loaded: `why` it was skipped, or what is wrong with the only one. */
+  function rejectVideo(why: string, message: string): void {
     // One of several picked videos that won't play is dropped from the set,
     // and the next one loads, rather than ending the session on it.
     if (picked.length > 1) {
       const [skipped] = picked.splice(pickedIndex, 1);
-      toast(`Skipped ${skipped!.name}: it couldn't be decoded`);
+      toast(`Skipped ${skipped!.name}: ${why}`);
       loadPicked(pickedIndex % picked.length);
       return;
     }
     el.emptyState.hidden = false;
     el.workspace.hidden = true;
-    showError("That file couldn't be decoded. Try a different video.");
+    showError(`${message}. Try a different video.`);
     source = null;
-    loadFailure = "That file couldn't be decoded";
+    loadFailure = message;
+    // One that loaded as sound alone would still play, out of sight.
+    releaseSource();
+    video.removeAttribute('src');
+    try {
+      video.load();
+    } catch {
+      // As in loadFile.
+    }
     loadProgressed();
-  });
+  }
 
   on(video, 'timeupdate', () => {
     if (scrubbing) return;

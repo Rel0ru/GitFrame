@@ -1083,6 +1083,19 @@ describe('picking several videos', () => {
     expect(h.app.store.all.map((frame) => frame.source)).toEqual(['Cat']);
   });
 
+  it('skips one the browser can only play the sound of', async () => {
+    const h = setup({ duration: 10 });
+    await h.loadVideos(['Beach.mov', 'Hevc.mov', 'Cat.mp4']);
+    h.click('next-video');
+    h.media.setSize(0, 0);
+    await h.metadataArrives();
+    h.el('video').dispatchEvent(new Event('loadeddata'));
+    expect(h.el('toast').textContent).toBe("Skipped Hevc.mov: this browser can't show its format, probably HEVC");
+    h.media.setSize(1920, 1080);
+    await h.metadataArrives();
+    expect(h.el('video-meta').textContent).toBe('1920×1080 · 0:10 · video 2 of 2');
+  });
+
   it('wraps to the first when the last picked video won\'t decode, and errors as before when none is left', async () => {
     const h = setup({ duration: 10 });
     await h.loadVideos(['Beach.mov', 'Broken.mp4']);
