@@ -11,7 +11,6 @@ import {
 import {
   frameFileName,
   sanitizeBaseName,
-  sequenceWidth,
   uniqueName,
   zipFileName,
 } from '../src/lib/naming.js';
@@ -311,22 +310,12 @@ describe('naming', () => {
     expect(sanitizeBaseName('a'.repeat(200)).length).toBe(48);
   });
 
-  it('picks a sequence width wide enough for the total', () => {
-    expect(sequenceWidth(0)).toBe(3);
-    expect(sequenceWidth(9)).toBe(3);
-    expect(sequenceWidth(1200)).toBe(4);
-    expect(sequenceWidth(Number.NaN)).toBe(3);
-  });
-
-  it('builds frame file names', () => {
-    expect(frameFileName({ base: 'clip.mp4', index: 4, time: 12.5, ext: 'jpg' })).toBe(
-      'clip_004_00h00m12s500.jpg',
+  it('names a frame by its number on screen, with as many digits as the clip needs', () => {
+    expect(frameFileName({ base: 'clip', frameIndex: 375, frameCount: 600, time: 12.5, ext: 'jpg' })).toBe(
+      'clip_376_00h00m12s500.jpg',
     );
-    expect(frameFileName({ base: 'clip', index: 4, time: 0, ext: 'png', total: 1000 })).toBe(
-      'clip_0004_00h00m00s000.png',
-    );
-    // Index is floored to at least 1 so a zero never produces `_000`.
-    expect(frameFileName({ base: 'clip', index: 0, time: 0, ext: 'png' })).toContain('_001_');
+    expect(frameFileName({ base: 'clip', frameIndex: 0, frameCount: 12, time: 0, ext: 'png' })).toBe('clip_001_00h00m00s000.png');
+    expect(frameFileName({ base: 'clip', frameIndex: 4, frameCount: 1000, time: 0, ext: 'png' })).toBe('clip_0005_00h00m00s000.png');
   });
 
   it('names the archive', () => {

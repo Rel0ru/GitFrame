@@ -61,8 +61,11 @@ The mobile requirements drove most of the design:
   0:00.033), next to a frame counter, so the last frame reads "frame 300 / 300"
   even though it starts one frame before the clip's end time. A small green
   check beside the counter means that frame is already in the gallery. Grabbed
-  frames are labelled and named by the same time, and the viewer shows each
-  one's frame number
+  frames are labelled by the same time, and the viewer shows each one's frame
+  number
+- A saved frame is named after its video, its frame number in the clip as the
+  counter shows it, and its time: frame 376 of `Beach.mov` is
+  `Beach_376_00h00m12s500.jpg` however many frames it is saved with
 - Grab the current frame, or batch-extract every N seconds, N frames total, or
   every frame in a range
 - No duplicates: Grab on a frame already in the gallery (at any output
@@ -93,6 +96,8 @@ The mobile requirements drove most of the design:
   counts how long it has been and everything else keeps working
 - Every ZIP includes a `manifest.json` saying which frame of which video each
   image is, with its time, size, format and colour
+- A video the browser can't decode is turned down by name: "This browser can't
+  show HEVC video"
 - Scriptable: a link can set the starting settings, and `window.gitframe` runs
   the app from code (see [CLAUDE.md](CLAUDE.md#driving-gitframe-from-a-script))
 - Runs offline once loaded — there is nothing to talk to

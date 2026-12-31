@@ -17,25 +17,26 @@ export function sanitizeBaseName(input: string | null | undefined, fallback = 'f
   return cleaned.slice(0, MAX_BASE_LENGTH);
 }
 
-/** Zero-padded sequence number wide enough for `total` items (min 3 digits). */
-export function sequenceWidth(total: number): number {
-  if (!Number.isFinite(total) || total <= 0) return 3;
-  return Math.max(3, String(Math.floor(total)).length);
-}
-
 export interface FrameNameParts {
+  /** The video's name, made safe with `sanitizeBaseName`. */
   readonly base: string;
-  readonly index: number;
+  /** Which frame of the clip, from 0; the name carries the number on screen, from 1. */
+  readonly frameIndex: number;
+  /** Frames in the clip, so that its names all have the same number of digits (3 at least). */
+  readonly frameCount: number;
+  /** When the frame starts, in seconds. */
   readonly time: number;
   readonly ext: string;
-  readonly total?: number;
 }
 
-/** Build a frame file name like `clip_004_00h00m12s500.jpg`. */
-export function frameFileName(parts: FrameNameParts): string {
-  const width = sequenceWidth(parts.total ?? 0);
-  const seq = String(Math.max(1, Math.floor(parts.index))).padStart(width, '0');
-  return `${sanitizeBaseName(parts.base)}_${seq}_${timecodeSlug(parts.time)}.${parts.ext}`;
+/**
+ * A frame's file name, like `clip_376_00h00m12s500.jpg`: the video, the
+ * frame's number in it, and its time. Nothing about the export it is saved in
+ * goes into the name, so a frame is called the same every time.
+ */
+export function frameFileName({ base, frameIndex, frameCount, time, ext }: FrameNameParts): string {
+  const width = Math.max(3, String(frameCount).length);
+  return `${base}_${String(frameIndex + 1).padStart(width, '0')}_${timecodeSlug(time)}.${ext}`;
 }
 
 /** Name for the bundled download of a whole extraction run. */

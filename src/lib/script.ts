@@ -55,14 +55,26 @@ export interface ClipFacts {
   /** The frames are unevenly spaced, and `fps` is an average. */
   readonly variableRate: boolean;
   readonly frameCount: number;
+  /**
+   * For a clip trimmed part-way into a frame: whether that cut frame is
+   * counted as the first (Safari) or left out (Chromium and ffmpeg), which
+   * makes every later frame's number one lower. Null for any other clip.
+   */
+  readonly cutFrame: 'counted' | 'dropped' | null;
+  /** What the picture is compressed with, such as "HEVC" or "H.264", or null where the file doesn't say. */
+  readonly codec: string | null;
+  /** The same as the file writes it, with profile and level: `hvc1.2.4.L123.b0`, or `V_VP9` in a WebM. */
+  readonly codecId: string | null;
 }
 
 /** What is known about a captured frame, without its bytes. */
 export interface FrameFacts {
   /** The `id` of the clip it came from. */
   readonly clip: string;
-  /** From 0; the app's own labels count from 1. */
+  /** From 0. */
   readonly frameIndex: number;
+  /** From 1: the number in the app's labels and in file names. */
+  readonly frameNumber: number;
   /** Frames in the clip, as counted when this one was captured. */
   readonly frameCount: number;
   /** When the frame starts showing, in seconds: the time in the app's labels and file names. */
@@ -237,6 +249,7 @@ export function frameFacts(frame: Frame): FrameFacts {
   return {
     clip: frame.videoKey,
     frameIndex: frame.frameIndex,
+    frameNumber: frame.frameIndex + 1,
     frameCount: frame.frameCount,
     startTime: frame.frameTime,
     captureTime: frame.time,

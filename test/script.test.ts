@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -7,7 +8,7 @@ import { type AppHandle, type UiDeps, createApp } from '../src/app/ui.js';
 import type { FrameTiming } from '../src/lib/mp4.js';
 import { frameFacts, settingsFromQuery, settingsProblems, toBase64 } from '../src/lib/script.js';
 import type { Frame } from '../src/lib/store.js';
-import { type FakeMedia, mountMarkup, patchVideo, setFiles, tick } from './helpers/dom.js';
+import { type FakeMedia, fixturePath, mountMarkup, patchVideo, setFiles, tick } from './helpers/dom.js';
 import { FakeCanvas } from './helpers/fakes.js';
 import { readZip } from './helpers/zip.js';
 
@@ -168,7 +169,7 @@ describe('ready and getClip', () => {
     await ready;
     const facts = {
       id: '4:Beach Day.mp4', name: 'Beach Day.mp4', bytes: 4, duration: 10, width: 1920, height: 1080,
-      fps: 25, fpsSource: 'file', variableRate: true, frameCount: 250,
+      fps: 25, fpsSource: 'file', variableRate: true, frameCount: 250, cutFrame: null, codec: null, codecId: null,
     };
     expect(seen).toHaveBeenCalledWith(facts);
     expect(h.api.getClip()).toEqual(facts);
@@ -200,19 +201,51 @@ describe('ready and getClip', () => {
     h.media.setSize(0, 0);
     h.pick('hevc.mov');
     h.metadata();
-    const waiting = expect(h.api.ready()).rejects.toThrow("can't show that video's format, probably HEVC");
+    const waiting = expect(h.api.ready()).rejects.toThrow("can't show that video's format");
     await tick();
     expect(h.api.getClip()).toBeNull();
     h.video.dispatchEvent(new Event('loadeddata'));
     await waiting;
-    expect(h.text('load-error')).toBe("This browser can't show that video's format, probably HEVC. Try a different video.");
+    expect(h.text('load-error')).toBe("This browser can't show that video's format. Try a different video.");
     expect(document.getElementById('workspace')!.hidden).toBe(true);
     // Nothing left behind to play its sound.
     expect(h.video.hasAttribute('src')).toBe(false);
-    await expect(h.api.extract()).rejects.toThrow('probably HEVC');
+    await expect(h.api.extract()).rejects.toThrow("can't show that video's format");
     h.media.setSize(1920, 1080);
     await h.load('good.mp4');
     expect(h.api.getClip()!.name).toBe('good.mp4');
+  });
+
+  it('names the codec of a video it turns down', async () => {
+    const hevc = new File([readFileSync(fixturePath('hevc-main10.mp4'))], 'IMG_0001.MOV');
+    const h = setup();
+    const input = document.getElementById('file-input') as HTMLInputElement;
+    const pick = (...files: File[]): void => {
+      setFiles(input, files);
+      input.dispatchEvent(new Event('change'));
+    };
+    h.media.setSize(0, 0);
+    pick(hevc);
+    h.metadata();
+    h.video.dispatchEvent(new Event('loadeddata'));
+    await expect(h.api.ready()).rejects.toThrow("This browser can't show HEVC video");
+    pick(hevc);
+    h.media.emitError();
+    await expect(h.api.ready()).rejects.toThrow("That HEVC video couldn't be decoded");
+    expect(h.text('load-error')).toBe("That HEVC video couldn't be decoded. Try a different video.");
+
+    pick(hevc, new File(['data'], 'good.mp4'));
+    h.media.emitError();
+    await vi.waitFor(() => expect(h.text('toast')).toBe("Skipped IMG_0001.MOV: its HEVC video couldn't be decoded"));
+  });
+
+  it('says what codec a video it can use is in', async () => {
+    const h = setup();
+    const input = document.getElementById('file-input') as HTMLInputElement;
+    setFiles(input, [new File([readFileSync(fixturePath('hevc-main10.mp4'))], 'a.mp4')]);
+    input.dispatchEvent(new Event('change'));
+    h.metadata();
+    expect(await h.api.ready()).toMatchObject({ codec: 'HEVC', codecId: expect.stringMatching(/^hvc1\.2\./) });
   });
 
   it.each(['resize', 'loadeddata'])('takes a video whose size the browser only knows by %s', async (event) => {
@@ -232,6 +265,7 @@ describe('ready and getClip', () => {
     h.pick('bad.mp4', 'good.mp4');
     const ready = h.api.ready();
     h.media.emitError();
+    await tick();
     h.metadata();
     expect((await ready).name).toBe('good.mp4');
   });
@@ -256,17 +290,29 @@ describe('a clip the browser may lay out in two ways', () => {
   }
 
   it.each([
-    ['Chromium', trimmed, 4],
-    ['Safari', file, 5],
-  ])('is settled the way %s does it before a script gets to extract', async (_browser, starts, frames) => {
+    ['Chromium', trimmed, 4, 'dropped'],
+    ['Safari', file, 5, 'counted'],
+  ])('is settled the way %s does it before a script gets to extract', async (_browser, starts, frames, cutFrame) => {
     const h = setup({ readFrameTiming });
     paint(h, starts);
     await h.load('trim.mp4', 0.15);
-    expect(h.api.getClip()!.frameCount).toBe(frames);
+    expect(h.api.getClip()).toMatchObject({ frameCount: frames, cutFrame });
     expect(h.video.currentTime).toBe(0);
     h.api.setSettings({ mode: 'every-frame' });
     const { added } = await h.api.extract();
     expect(added.map((frame) => frame.startTime)).toEqual([...starts].map((start) => Math.max(0, start)));
+  });
+
+  it.each(['grab-btn', 'auto-btn'])('is settled before the first capture by hand (%s)', async (button) => {
+    const h = setup({ readFrameTiming });
+    paint(h, trimmed);
+    h.pick('trim.mp4');
+    h.metadata(0.15);
+    await tick();
+    h.video.currentTime = 0.05;
+    h.click(button);
+    await h.app.whenIdle();
+    expect(h.api.getFrames()[0]!.frameCount).toBe(4);
   });
 
   it('is settled even when the cut is half-way through a frame', async () => {
@@ -369,7 +415,7 @@ describe('extract and the frames', () => {
     expect(summary.added).toEqual(h.api.getFrames());
     expect(summary.added.map((frame) => frame.frameIndex)).toEqual([0, 15, 30, 45]);
     expect(summary.added[1]).toEqual({
-      id: 'f2', clip: '4:My Clip.mp4', frameIndex: 15, frameCount: 300, startTime: 0.5, captureTime: expect.closeTo(15.5 / 30, 9),
+      id: 'f2', clip: '4:My Clip.mp4', frameIndex: 15, frameNumber: 16, frameCount: 300, startTime: 0.5, captureTime: expect.closeTo(15.5 / 30, 9),
       width: 720, height: 405, bytes: 8, format: 'jpeg', mime: 'image/jpeg', quality: 85, colour: 'srgb',
     });
     expect(h.text('gallery-count')).toBe('4');

@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+/** Where a clip in `test/fixtures` is. */
+export const fixturePath = (name: string): string => resolve(here, '../fixtures', name);
+
 /**
  * Inject the shipped markup, so these tests fail if the HTML and the
  * controller's element ids ever drift apart.
