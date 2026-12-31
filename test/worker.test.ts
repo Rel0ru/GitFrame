@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import worker, { withSecurityHeaders, type Env } from '../worker/index.js';
+import worker, { withSecurityHeaders, type Env } from '../worker/index.ts';
 
 function makeEnv(response?: Response): { env: Env; fetch: ReturnType<typeof vi.fn> } {
   const fetch = vi.fn(

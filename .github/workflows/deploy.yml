@@ -26,6 +26,10 @@ jobs:
 
       - run: npm ci
 
+      # The command-line tool's tests decode real clips with it.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       # Nothing is deployed that has not passed the same checks as CI.
       - name: Lint
         run: npm run lint

@@ -99,7 +99,9 @@ The mobile requirements drove most of the design:
 - A video the browser can't decode is turned down by name: "This browser can't
   show HEVC video"
 - Scriptable: a link can set the starting settings, and `window.gitframe` runs
-  the app from code (see [CLAUDE.md](CLAUDE.md#driving-gitframe-from-a-script))
+  the app from code (see [CLAUDE.md](CLAUDE.md#driving-gitframe-from-a-script)),
+  contact sheets included
+- A command-line tool and an MCP server do the same on a computer (below)
 - Runs offline once loaded — there is nothing to talk to
 
 ## Built for long runs on a phone
@@ -125,12 +127,44 @@ The mobile requirements drove most of the design:
 - "Delete all frames" asks for a second tap when more than one frame is at
   stake — frames exist nowhere but in the page.
 
+## On the command line, and for Claude
+
+`src/cli/gitframe.ts` gets the same frames out of a video file on a computer, under
+the same numbers, times and file names. [ffmpeg](https://ffmpeg.org) (5.1 or later)
+does the decoding, so it takes iPhone HEVC and anything else ffmpeg reads, and as
+many frames as you ask for. It needs Node 22.18 or later and no `npm install`.
+
+```bash
+node src/cli/gitframe.ts info clip.mov
+node src/cli/gitframe.ts extract clip.mov --frames 1,54,100-120
+node src/cli/gitframe.ts extract clip.mov --every-frame --format png --out frames
+node src/cli/gitframe.ts sheet clip.mov
+```
+
+- `info` prints the clip's length, size, frame rate, number of frames and codec
+- `extract` saves frames by number, by time, evenly spread, or all of a range, with
+  the `manifest.json` that the app puts in its ZIPs
+- `sheet` makes a contact sheet: one image with a grid of small frames, each marked
+  with its frame number and time
+
+`node src/cli/gitframe.ts help` lists every option. Claude Code, opened in this
+repository, gets the same as tools that return the frames as images: `.mcp.json`
+registers the server in `src/cli/mcp.ts`. To have them in every project:
+
+```bash
+claude mcp add --scope user gitframe -- node "$PWD/src/cli/mcp.ts"
+```
+
+A clip that was trimmed part-way into a frame has two numberings. Safari, and so the
+iPhone, counts the frame that was cut into; Chromium and ffmpeg leave it out. The
+tool does as ffmpeg does unless given `--cut-frame counted`.
+
 ## Development
 
 ```bash
 npm install
 npm run dev        # wrangler dev
-npm test           # vitest
+npm test           # vitest; needs ffmpeg
 npm run coverage   # vitest + coverage report
 npm run lint
 npm run typecheck
@@ -143,6 +177,7 @@ npm run build      # bundles the client into dist/client
 | ----------------- | -------------------------------------------------------- |
 | `src/lib/`        | Pure logic: timecodes, extraction planning, ZIP, naming   |
 | `src/app/`        | Seek-and-capture engine and the DOM controller            |
+| `src/cli/`        | The command-line tool and the MCP server                  |
 | `src/index.html`  | The markup the controller binds to                        |
 | `worker/`         | Cloudflare Worker that serves the built client            |
 | `test/`           | Unit tests plus jsdom tests that mount the real markup    |
@@ -151,7 +186,8 @@ npm run build      # bundles the client into dist/client
 The extraction engine takes every browser API through a narrow interface, so the
 whole pipeline is tested against a fake decoder rather than a real one. The jsdom
 tests mount `src/index.html` itself, so the tests fail if the markup and the
-controller's element ids ever drift apart.
+controller's element ids ever drift apart. The command-line tool is tested with
+ffmpeg itself, on clips whose every frame is a different shade.
 
 ## Deployment
 

@@ -1,6 +1,6 @@
 /** Test doubles for the browser APIs the app depends on. */
 
-import type { Canvas2dLike, CanvasLike, TimerLike, VideoLike } from '../../src/app/extractor.js';
+import type { Canvas2dLike, CanvasLike, TimerLike, VideoLike } from '../../src/app/extractor.ts';
 
 type FrameCallback = (now: number, metadata?: { readonly mediaTime?: number }) => void;
 
@@ -72,6 +72,11 @@ export type DrawCall =
   | { readonly sx: number; readonly sy: number; readonly sw: number; readonly sh: number; readonly dw: number; readonly dh: number };
 
 export class FakeContext implements Canvas2dLike {
+  fillStyle: unknown = '#000';
+  font = '';
+  textBaseline = '';
+  /** Every text written, in order. */
+  readonly texts: string[] = [];
   imageSmoothingEnabled = false;
   imageSmoothingQuality: 'low' | 'medium' | 'high' = 'low';
   readonly draws: DrawCall[] = [];
@@ -106,6 +111,12 @@ export class FakeContext implements Canvas2dLike {
     this.clears.push({ w, h });
   }
 
+  fillRect(): void {}
+
+  fillText(text: string): void {
+    this.texts.push(text);
+  }
+
   getImageData(): { readonly colorSpace?: string } {
     return this.pixelColourSpace === undefined ? {} : { colorSpace: this.pixelColourSpace };
   }
@@ -136,7 +147,10 @@ export class FakeCanvas implements CanvasLike {
   /** The colour space each getContext() asked for (undefined: none given). */
   readonly colourSpaces: Array<string | undefined> = [];
 
-  constructor(private readonly options: FakeCanvasOptions = {}) {
+  private readonly options: FakeCanvasOptions;
+
+  constructor(options: FakeCanvasOptions = {}) {
+    this.options = options;
     if (options.pixelColourSpace) this.context.pixelColourSpace = options.pixelColourSpace;
     if (options.wideColour) {
       this.context.getContextAttributes = () => ({ colorSpace: this.colourSpaces.at(-1) ?? 'srgb' });

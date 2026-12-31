@@ -17,9 +17,9 @@
  * address ever fall inside one window.
  */
 
-import { qualityFor, formatById } from './format.js';
-import type { Settings } from './settings.js';
-import { isUsableTime } from './time.js';
+import { qualityFor, formatById } from './format.ts';
+import type { Settings } from './settings.ts';
+import { isUsableTime } from './time.ts';
 
 /** Timeline distance within which two grabs are the same frame. Seconds. */
 export const DUPLICATE_TOLERANCE_SECONDS = 0.001;

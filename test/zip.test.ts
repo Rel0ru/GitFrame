@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { MAX_ZIP_BYTES, ZipWriter, crc32, fitsInZip, toDosDateTime, zipSize } from '../src/lib/zip.js';
+import { MAX_ZIP_BYTES, ZipWriter, crc32, fitsInZip, toDosDateTime, zipSize } from '../src/lib/zip.ts';
 
 const bytes = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
 

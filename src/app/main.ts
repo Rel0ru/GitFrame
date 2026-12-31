@@ -1,7 +1,7 @@
 /** Browser entry point. Wires the real browser APIs into the controller. */
 
-import { type ScriptApi, settingsFromQuery } from '../lib/script.js';
-import { createApp, type AppHandle, type ShareCandidate, type ShareOutcome } from './ui.js';
+import { type ScriptApi, settingsFromQuery } from '../lib/script.ts';
+import { createApp, type AppHandle, type ShareCandidate, type ShareOutcome } from './ui.ts';
 
 /**
  * Save a blob to the device.

@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-import { type BlobLike, readFrameTiming } from '../src/lib/mp4.js';
+import { type BlobLike, readFrameTiming } from '../src/lib/mp4.ts';
 
 const fixtures = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures');
 

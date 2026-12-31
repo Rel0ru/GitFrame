@@ -7,22 +7,22 @@ import {
   formatBytes,
   formatById,
   qualityFor,
-} from '../src/lib/format.js';
+} from '../src/lib/format.ts';
 import {
   frameFileName,
   sanitizeBaseName,
   uniqueName,
   zipFileName,
-} from '../src/lib/naming.js';
-import { MAX_PLAN_FRAMES, buildPlan, describePlan, framesInRange } from '../src/lib/plan.js';
-import { DEFAULT_MAX_EDGE, SIZE_PRESETS, estimateFrameBytes, fitToMaxEdge } from '../src/lib/scale.js';
+} from '../src/lib/naming.ts';
+import { MAX_PLAN_FRAMES, buildPlan, describePlan, framesInRange } from '../src/lib/plan.ts';
+import { DEFAULT_MAX_EDGE, SIZE_PRESETS, estimateFrameBytes, fitToMaxEdge } from '../src/lib/scale.ts';
 import {
   DEFAULT_SETTINGS,
   MAX_FRAME_COUNT,
   createSettings,
   normalizeSettings,
-} from '../src/lib/settings.js';
-import { DOUBLE_TAP_MS, DOUBLE_TAP_REACH_PX, TAP_SLOP_PX, TapTracker } from '../src/lib/taps.js';
+} from '../src/lib/settings.ts';
+import { DOUBLE_TAP_MS, DOUBLE_TAP_REACH_PX, TAP_SLOP_PX, TapTracker } from '../src/lib/taps.ts';
 import {
   DEFAULT_FPS,
   MAX_FPS,
@@ -45,7 +45,7 @@ import {
   tableTimeline,
   timeForFrame,
   timecodeSlug,
-} from '../src/lib/time.js';
+} from '../src/lib/time.ts';
 
 describe('time', () => {
   it('steps whole frame rates, landing on the whole number first from a fractional one', () => {

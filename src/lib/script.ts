@@ -4,8 +4,9 @@
  * names and units defined here. No DOM; `app/ui.ts` connects it to the page.
  */
 
-import { IMAGE_FORMATS, MAX_QUALITY, MIN_QUALITY } from './format.js';
-import { SIZE_PRESETS } from './scale.js';
+import { IMAGE_FORMATS, MAX_QUALITY, MIN_QUALITY } from './format.ts';
+import { SIZE_PRESETS } from './scale.ts';
+import { MAX_SHEET_FRAMES } from './sheet.ts';
 import {
   type ColourMode,
   type ExtractMode,
@@ -14,9 +15,9 @@ import {
   MIN_FRAME_COUNT,
   MIN_INTERVAL_SECONDS,
   type Settings,
-} from './settings.js';
-import type { Frame } from './store.js';
-import { MAX_FPS, MIN_FPS } from './time.js';
+} from './settings.ts';
+import type { Frame } from './store.ts';
+import { MAX_FPS, MIN_FPS } from './time.ts';
 
 /** The settings as a script reads and writes them. */
 export interface ScriptSettings {
@@ -115,6 +116,43 @@ export interface ExtractSummary {
   readonly truncated: boolean;
 }
 
+/** A frame on a contact sheet. */
+export interface SheetFrame {
+  /** From 0. */
+  readonly frameIndex: number;
+  /** From 1: the number written under it. */
+  readonly frameNumber: number;
+  /** When it starts showing, in seconds: the time written under it. */
+  readonly startTime: number;
+}
+
+export interface SheetOptions {
+  /** Frames on the sheet, spread evenly over the range: 1 to 100, and 24 if not given. */
+  readonly count?: number;
+  /** As in the settings, whose own range is not used. */
+  readonly start?: number;
+  readonly end?: number | null;
+  /** The sheet's longest edge in pixels, 1568 if not given. */
+  readonly maxEdge?: number;
+}
+
+/** One image with a grid of small frames, each marked with its number and time. */
+export interface ContactSheet {
+  /** A JPEG, base64-encoded. */
+  readonly base64: string;
+  readonly mime: string;
+  readonly width: number;
+  readonly height: number;
+  /** Left to right and top to bottom. */
+  readonly frames: readonly SheetFrame[];
+  /** The ones whose place on the sheet is empty. */
+  readonly failed: readonly FailedFrame[];
+}
+
+export interface FailedFrame extends SheetFrame {
+  readonly message: string;
+}
+
 /** `window.gitframe`. */
 export interface ScriptApi {
   /** Goes up when something here changes incompatibly. */
@@ -132,6 +170,8 @@ export interface ScriptApi {
   getFrames(): readonly ScriptFrame[];
   getFrame(id: string): Promise<ScriptFrameData>;
   getBlob(id: string): Blob;
+  /** Skim the clip in one image. Changes nothing in the gallery or the settings. */
+  contactSheet(options?: SheetOptions): Promise<ContactSheet>;
 }
 
 /* ---------------------------------------------------------------- */
@@ -147,6 +187,7 @@ const MAX_PERCENT = MAX_QUALITY * 100;
 
 /** Says what is wrong with a value, or returns null when it is fine. */
 type Check = (value: unknown) => string | null;
+type Checks = Readonly<Record<string, Check>>;
 
 const oneOf =
   (allowed: readonly unknown[]): Check =>
@@ -163,7 +204,7 @@ const numberIn =
 const time: Check = (value) =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? null : 'must be a time in seconds';
 
-const CHECKS: Readonly<Record<keyof ScriptSettings, Check>> = {
+const SETTING_CHECKS: Readonly<Record<keyof ScriptSettings, Check>> = {
   format: oneOf(FORMATS),
   quality: numberIn(MIN_PERCENT, MAX_PERCENT, true),
   maxEdge: oneOf(EDGES),
@@ -176,28 +217,39 @@ const CHECKS: Readonly<Record<keyof ScriptSettings, Check>> = {
   end: (value) => (value === null ? null : time(value)),
 };
 
-const NAMES = Object.keys(CHECKS);
+const SHEET_CHECKS: Readonly<Record<keyof SheetOptions, Check>> = {
+  count: numberIn(1, MAX_SHEET_FRAMES, true),
+  start: SETTING_CHECKS.start,
+  end: SETTING_CHECKS.end,
+  maxEdge: numberIn(200, 4096, true),
+};
 
 function describe(value: unknown): string {
   return typeof value === 'string' ? `"${value}"` : String(value);
 }
 
-/** Everything wrong with `changes`, a line each; empty when all of it can be applied. */
-export function settingsProblems(changes: unknown): string[] {
-  if (typeof changes !== 'object' || changes === null || Array.isArray(changes)) {
-    return ['settings must be an object'];
+/** Everything wrong with `values`, which `checks` lists the names of; `noun` is what one of them is called. */
+function problemsWith(values: unknown, checks: Checks, noun: string): string[] {
+  if (typeof values !== 'object' || values === null || Array.isArray(values)) {
+    return [`${noun}s must be an object`];
   }
   const problems: string[] = [];
-  for (const [name, value] of Object.entries(changes)) {
-    if (!NAMES.includes(name)) {
-      problems.push(`${name} is not a setting; the settings are ${NAMES.join(', ')}`);
+  for (const [name, value] of Object.entries(values)) {
+    if (!Object.hasOwn(checks, name)) {
+      problems.push(`${name} is not ${noun === 'option' ? 'an' : 'a'} ${noun}; the ${noun}s are ${Object.keys(checks).join(', ')}`);
       continue;
     }
-    const problem = CHECKS[name as keyof ScriptSettings](value);
+    const problem = checks[name]!(value);
     if (problem) problems.push(`${name} ${problem}, not ${describe(value)}`);
   }
   return problems;
 }
+
+/** Everything wrong with `changes` as settings, on their own: whether a time is in the clip is for the app to say. */
+export const settingsProblems = (changes: unknown): string[] => problemsWith(changes, SETTING_CHECKS, 'setting');
+
+/** The same for the options of a contact sheet. */
+export const sheetProblems = (options: unknown): string[] => problemsWith(options, SHEET_CHECKS, 'option');
 
 /** Checked settings in the app's own terms. The frame rate and the range depend on the clip, so they are not here. */
 export function toAppSettings(changes: Partial<ScriptSettings>): Partial<Settings> {
@@ -265,22 +317,31 @@ export function frameFacts(frame: Frame): FrameFacts {
 
 export const MANIFEST_NAME = 'manifest.json';
 
+export interface ManifestFile extends FrameFacts {
+  /** The image file's name. */
+  readonly file: string;
+}
+
 /**
- * The `manifest.json` of a ZIP: the clips its frames came from, and for each
- * image file what is known about the frame in it.
+ * What saved frames are described by, in a ZIP and in a folder the
+ * command-line tool writes: the clips they came from, and for each image file
+ * what is known about the frame in it.
  */
-export function buildManifest(
-  files: ReadonlyArray<{ readonly name: string; readonly frame: Frame }>,
-  clips: ReadonlyMap<string, ClipFacts>,
-): Blob {
-  const used = new Set(files.map((file) => file.frame.videoKey));
-  const manifest = {
-    generator: 'GitFrame',
-    version: 2,
-    clips: [...used].flatMap((id) => clips.get(id) ?? []),
-    files: files.map(({ name, frame }) => ({ file: name, ...frameFacts(frame) })),
-  };
-  return new Blob([`${JSON.stringify(manifest, null, 2)}\n`], { type: 'application/json' });
+export interface Manifest {
+  readonly generator: 'GitFrame';
+  readonly version: 2;
+  readonly clips: readonly ClipFacts[];
+  readonly files: readonly ManifestFile[];
+}
+
+/** The manifest of `files`, with the clips among `clips` that they came from. */
+export function buildManifest(files: readonly ManifestFile[], clips: ReadonlyMap<string, ClipFacts>): Manifest {
+  const used = new Set(files.map((file) => file.clip));
+  return { generator: 'GitFrame', version: 2, clips: [...used].flatMap((id) => clips.get(id) ?? []), files };
+}
+
+export function manifestText(manifest: Manifest): string {
+  return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
 /** Bytes per `btoa` call: few enough to spread as arguments, and a multiple of 3 so the pieces join up. */

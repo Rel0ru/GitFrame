@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { readCodec } from '../src/lib/codec.js';
-import type { BlobLike } from '../src/lib/mp4.js';
-import { fixturePath } from './helpers/dom.js';
+import { readCodec } from '../src/lib/codec.ts';
+import type { BlobLike } from '../src/lib/mp4.ts';
+import { fixturePath } from './helpers/dom.ts';
 
 const fixture = (name: string): Blob => new Blob([readFileSync(fixturePath(name))]);
 const file = (bytes: readonly number[]): Blob => new Blob([Uint8Array.from(bytes)]);

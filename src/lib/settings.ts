@@ -7,9 +7,9 @@
  * then they're gone.
  */
 
-import { DEFAULT_FORMAT_ID, DEFAULT_QUALITY, MAX_QUALITY, MIN_QUALITY } from './format.js';
-import { DEFAULT_MAX_EDGE } from './scale.js';
-import { DEFAULT_FPS, clamp, normalizeFps } from './time.js';
+import { DEFAULT_FORMAT_ID, DEFAULT_QUALITY, MAX_QUALITY, MIN_QUALITY } from './format.ts';
+import { DEFAULT_MAX_EDGE } from './scale.ts';
+import { DEFAULT_FPS, clamp, normalizeFps } from './time.ts';
 
 export type ExtractMode = 'interval' | 'count' | 'every-frame';
 /** Standard (sRGB) or wide (Display P3) colour for saved frames. */

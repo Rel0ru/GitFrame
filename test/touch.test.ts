@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createApp, type AppHandle } from '../src/app/ui.js';
-import { DOUBLE_TAP_MS } from '../src/lib/taps.js';
-import { FakeCanvas } from './helpers/fakes.js';
-import { mountMarkup, patchVideo, setFiles, tick, type FakeMedia } from './helpers/dom.js';
+import { createApp, type AppHandle } from '../src/app/ui.ts';
+import { DOUBLE_TAP_MS } from '../src/lib/taps.ts';
+import { FakeCanvas } from './helpers/fakes.ts';
+import { mountMarkup, patchVideo, setFiles, tick, type FakeMedia } from './helpers/dom.ts';
 
 // Its own file, so the document holds no listeners from apps other tests left running.
 
