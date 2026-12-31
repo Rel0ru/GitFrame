@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { MAX_SHARE_BYTES, shareParts } from '../src/lib/share.js';
+import { MAX_SHARE_BYTES, shareParts } from '../src/lib/share.ts';
 
 const sized = (...sizes: number[]) => sizes.map((size) => ({ blob: { size } }));
 const sizesOf = (parts: ReadonlyArray<ReadonlyArray<{ blob: { size: number } }>>): number[][] =>

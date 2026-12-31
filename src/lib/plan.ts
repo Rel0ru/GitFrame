@@ -1,6 +1,6 @@
 /** Works out which timestamps a batch extraction should capture. */
 
-import { type FrameTimeline, clamp, gridTimeline, indexBefore, isUsableTime } from './time.js';
+import { type FrameTimeline, clamp, gridTimeline, indexBefore, isUsableTime } from './time.ts';
 
 export type PlanMode = 'interval' | 'count' | 'every-frame';
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
-import { FrameStore, type Frame } from '../src/lib/store.js';
+import { FrameStore, type Frame } from '../src/lib/store.ts';
 
 function makeFrame(
   store: FrameStore,

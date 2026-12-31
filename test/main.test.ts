@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { bootstrap, canShareFiles, downloadBlob, keepAwake, shareFiles } from '../src/app/main.js';
-import { mountMarkup, patchVideo } from './helpers/dom.js';
+import { bootstrap, canShareFiles, downloadBlob, keepAwake, shareFiles } from '../src/app/main.ts';
+import { mountMarkup, patchVideo } from './helpers/dom.ts';
 
 const originalCreate = URL.createObjectURL;
 const originalRevoke = URL.revokeObjectURL;

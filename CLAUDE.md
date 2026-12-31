@@ -14,6 +14,8 @@ npm run coverage   # vitest with thresholds: 90% lines/statements/functions, 85%
 npm run build
 ```
 
+The tests need `ffmpeg`, 5.1 or later (`apt-get install -y ffmpeg`).
+
 `overrides` in `package.json` lifts the `ws` that miniflare (part of Wrangler)
 pins at 8.23.1 to the patched 8.23.4. It can go once `npm view miniflare
 dependencies.ws` says 8.23.4 or later.
@@ -24,20 +26,27 @@ The repo is `Rel0ru/GitFrame`. Merging to `main` deploys: the push runs
 `.github/workflows/deploy.yml` (lint, typecheck, tests, build, then
 `wrangler deploy`). To confirm a deploy, wait for that run to succeed, then
 check that the live `/app.js` matches `dist/client/app.js` built from the merged
-`main`. `GET /healthz` returns `{"ok":true}` on the live Worker, whatever its
-version.
+`main`. `GET /healthz` says `{"ok":true}`, whatever the version.
 
-Only if Actions can't run (in December 2026 jobs failed for a while with "The
-job was not started because your account is locked due to a billing issue"),
-deploy by hand:
+Only if Actions can't run (in December 2026 jobs failed for a while with "account
+is locked due to a billing issue"): run the checks locally on the PR head, merge
+with `gh api -X PUT repos/Rel0ru/GitFrame/pulls/<n>/merge -f merge_method=squash`
+(`reloru` can bypass a ruleset that wants CodeQL), and deploy as the README says.
 
-1. Run the checks above locally on the PR head.
-2. Merge with `gh api -X PUT repos/Rel0ru/GitFrame/pulls/<n>/merge -f
-   merge_method=squash`. If the ruleset requires CodeQL results again,
-   `reloru` is on its bypass list, so this still goes through.
-3. From a clean checkout of the merged `main`: `npm ci && npm run deploy`, with
-   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment.
-4. Confirm it as above, against the build from step 3.
+## Looking inside a video from here
+
+`.mcp.json` registers a local MCP server, `gitframe`, that hands frames back as
+images: `clip_info`, `contact_sheet` (skim a clip in one image), `view_frames`
+and `save_frames`. From a shell, `node src/cli/gitframe.ts help` has the same as
+commands (`info`, `sheet`, `extract`). They need ffmpeg and no `npm install`.
+
+- They read iPhone HEVC and whatever else ffmpeg does, with no 300-frame cap, and
+  give standard sRGB colour. Frames that couldn't be decoded are under `failed`.
+- Frame numbers, times, file names and `manifest.json` are the app's: both use
+  `src/lib`. For a clip trimmed part-way into a frame the tool counts as ffmpeg
+  and Chromium do; `--cut-frame counted` (`cutFrame` over MCP) counts as the
+  iPhone does, one higher.
+- For WebM and Matroska the app assumes 30 fps; the tool reads the real times.
 
 ## Driving GitFrame from a script
 
@@ -75,6 +84,9 @@ const { base64 } = await page.evaluate((id) => gitframe.getFrame(id), added[0].i
   end in instead, so check the `end` that `getSettings` returns.
 - A frame already in the gallery is not captured again, even at other settings
   (`alreadyInGallery`): reload the page to start over.
+- `contactSheet({ count, start, end, maxEdge })` resolves to one labelled JPEG of
+  small frames (`base64`) and the `frames` on it, leaving the gallery alone. To
+  extract one of them: `mode: 'count'`, `count: 1`, its `startTime` as `start`.
 - `getFrame` returns the bytes as base64 because a Blob can't leave the page;
   `getBlob` is for code running in it.
 - Every ZIP ends with a `manifest.json`: the same facts per file, and those of
@@ -83,9 +95,7 @@ const { base64 } = await page.evaluate((id) => gitframe.getFrame(id), added[0].i
   alone, and one frame is saved as a plain image.
 - Playwright's Chromium plays H.264 and VP9 but not HEVC, which iPhones record by
   default ("High Efficiency"): `ready` rejects, naming the codec, with or without
-  sound in the clip.
-  Convert those to VP9 in an MP4 first, which keeps the frame times:
-  `ffmpeg -i in.mov -c:v libvpx-vp9 -b:v 0 -crf 20 -deadline realtime -cpu-used 8 -row-mt 1 -fps_mode passthrough -an out.mp4`.
+  sound in the clip. Use the command-line tool for those.
 
 ## Conventions
 
@@ -104,6 +114,14 @@ const { base64 } = await page.evaluate((id) => gitframe.getFrame(id), added[0].i
   part. Do not add persistence or third-party requests.
 - Phone-first: every tap target is at least 48px, inputs are 16px or larger,
   nothing scrolls sideways.
+- `src/cli/` runs under plain Node, which only strips types: imports name the
+  `.ts` file, and syntax that needs compiling (enums, parameter properties) is a
+  type error. It has no dependencies, so the MCP server starts in a fresh clone.
+- The tool finds a frame by its timestamp, from the same table as the app's
+  (`clip.ts`), not by counting what ffmpeg puts out, so a seek that lands wrong
+  gives a missing frame rather than another one (`decode.ts`).
+- `src/lib/sheet.ts` lays a contact sheet out, `src/app/sheet.ts` draws it on a
+  canvas and `src/cli/sheet.ts` in memory, with letters of its own.
 - `src/lib/` is pure logic with no DOM. `src/app/extractor.ts` takes every
   browser API through a narrow interface and `src/app/ui.ts` takes its
   capabilities by injection, so both run under test without a real decoder.

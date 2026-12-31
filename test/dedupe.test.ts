@@ -7,9 +7,9 @@ import {
   outputSignature,
   videoKeyFor,
   type GrabIdentity,
-} from '../src/lib/dedupe.js';
-import { createSettings } from '../src/lib/settings.js';
-import { MAX_FPS } from '../src/lib/time.js';
+} from '../src/lib/dedupe.ts';
+import { createSettings } from '../src/lib/settings.ts';
+import { MAX_FPS } from '../src/lib/time.ts';
 
 const SIG = 'jpeg:1.00:0:none';
 

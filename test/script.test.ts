@@ -4,13 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.setConfig({ testTimeout: 20_000 });
 
-import { type AppHandle, type UiDeps, createApp } from '../src/app/ui.js';
-import type { FrameTiming } from '../src/lib/mp4.js';
-import { frameFacts, settingsFromQuery, settingsProblems, toBase64 } from '../src/lib/script.js';
-import type { Frame } from '../src/lib/store.js';
-import { type FakeMedia, fixturePath, mountMarkup, patchVideo, setFiles, tick } from './helpers/dom.js';
-import { FakeCanvas } from './helpers/fakes.js';
-import { readZip } from './helpers/zip.js';
+import { type AppHandle, type UiDeps, createApp } from '../src/app/ui.ts';
+import type { FrameTiming } from '../src/lib/mp4.ts';
+import { frameFacts, settingsFromQuery, settingsProblems, toBase64 } from '../src/lib/script.ts';
+import type { Frame } from '../src/lib/store.ts';
+import { type FakeMedia, fixturePath, mountMarkup, patchVideo, setFiles, tick } from './helpers/dom.ts';
+import { FakeCanvas } from './helpers/fakes.ts';
+import { readZip } from './helpers/zip.ts';
 
 interface Harness {
   app: AppHandle;
@@ -480,6 +480,96 @@ describe('extract and the frames', () => {
     });
     await expect(h.api.extract()).rejects.toThrow('out of memory');
     vi.restoreAllMocks();
+  });
+});
+
+describe('contactSheet', () => {
+  /** The app with a clip loaded, and the canvases made since. */
+  async function loaded(deps: Partial<UiDeps> = {}): Promise<Harness & { canvases: FakeCanvas[] }> {
+    const canvases: FakeCanvas[] = [];
+    const h = setup({
+      readFrameTiming: at30,
+      createCanvas: () => {
+        canvases.push(new FakeCanvas());
+        return canvases.at(-1)!;
+      },
+      ...deps,
+    });
+    await h.load();
+    canvases.length = 0;
+    return { ...h, canvases };
+  }
+
+  it('draws frames from all over the clip, labelled, and touches nothing else', async () => {
+    const { api, app, canvases, media, video, text } = await loaded();
+    video.currentTime = 3;
+    const settings = api.getSettings();
+    media.seeks.length = 0;
+    const sheet = await api.contactSheet();
+
+    expect(sheet).toMatchObject({ mime: 'image/jpeg', failed: [] });
+    expect(sheet.frames).toHaveLength(24);
+    expect(sheet.frames.slice(0, 2)).toEqual([
+      { frameIndex: 0, frameNumber: 1, startTime: 0 },
+      { frameIndex: 12, frameNumber: 13, startTime: 0.4 },
+    ]);
+    expect(atob(sheet.base64)).toHaveLength(8);
+    const [canvas] = canvases;
+    expect(canvases).toHaveLength(1);
+    expect(canvas!.context.draws).toHaveLength(24);
+    expect(canvas!.context.texts.slice(0, 4)).toEqual(['#1', '0:00.000', '#13', '0:00.400']);
+    expect(canvas).toMatchObject({ lastType: 'image/jpeg', lastQuality: 0.85, width: 0, height: 0 });
+    expect(canvas!.sizes[0]).toEqual({ width: sheet.width, height: sheet.height });
+
+    expect(app.store.count).toBe(0);
+    expect(api.getSettings()).toEqual(settings);
+    expect(media.seeks).toHaveLength(25);
+    expect(video.currentTime).toBe(3);
+    expect(document.getElementById('progress-overlay')!.hidden).toBe(true);
+    expect(text('last-run')).toBe('');
+  });
+
+  it('takes a range, a number of frames and a size', async () => {
+    const { api } = await loaded();
+    const sheet = await api.contactSheet({ count: 3, start: 1, end: 2, maxEdge: 600 });
+    expect(sheet.frames.map(({ frameNumber }) => frameNumber)).toEqual([31, 41, 51]);
+    expect(Math.max(sheet.width, sheet.height)).toBeLessThanOrEqual(600);
+  });
+
+  it('leaves the place of a frame it could not get empty', async () => {
+    const { api, video } = await loaded({ timers: { setTimeout: (run) => setTimeout(run, 5), clearTimeout: (id) => clearTimeout(id as never) } });
+    const time = Object.getOwnPropertyDescriptor(video, 'currentTime')!;
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: time.get,
+      // Going to the second of the three never ends.
+      set: (value: number) => {
+        if (value < 3 || value > 4) time.set!.call(video, value);
+      },
+    });
+    const { frames, failed } = await api.contactSheet({ count: 3 });
+    expect(frames).toHaveLength(3);
+    expect(failed).toEqual([{ ...frames[1], message: expect.stringMatching(/^Timed out/) }]);
+  });
+
+  it('rejects with the reason when there is no sheet to give', async () => {
+    const { api, click } = await loaded({ yieldToUi: () => new Promise((done) => setTimeout(done, 0)) });
+    await expect(api.contactSheet({ count: 0, maxEdge: 10, frames: '1' } as never)).rejects.toThrow(
+      'Invalid options: count must be a whole number from 1 to 100, not 0; maxEdge must be a whole number from 200 to 4096, not 10; ' +
+        'frames is not an option; the options are count, start, end, maxEdge',
+    );
+    await expect(api.contactSheet({ start: 99 })).rejects.toThrow(/start must be within the clip/);
+    await expect(api.contactSheet({ start: 5, end: 1 })).rejects.toThrow('start must be before end');
+    const stopped = api.contactSheet();
+    await vi.waitFor(() => expect(document.getElementById('progress-overlay')!.hidden).toBe(false));
+    click('cancel-btn');
+    await expect(stopped).rejects.toThrow('The contact sheet was cancelled');
+
+    open!.destroy();
+    for (const [options, message] of [[{ nullBlob: true }, 'Could not encode the sheet'], [{ noContext: true }, 'Canvas 2D context unavailable']] as const) {
+      const broken = await loaded({ createCanvas: () => new FakeCanvas(options) });
+      await expect(broken.api.contactSheet()).rejects.toThrow(message);
+    }
   });
 });
 

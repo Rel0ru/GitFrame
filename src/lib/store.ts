@@ -6,8 +6,8 @@
  * working app and a tab the OS kills.
  */
 
-import { findDuplicate, type DuplicateMatch, type GrabIdentity } from './dedupe.js';
-import type { ColourMode } from './settings.js';
+import { findDuplicate, type DuplicateMatch, type GrabIdentity } from './dedupe.ts';
+import type { ColourMode } from './settings.ts';
 
 export interface Frame {
   readonly id: string;

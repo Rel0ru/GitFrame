@@ -1,6 +1,6 @@
 /** File naming for exported frames. */
 
-import { timecodeSlug } from './time.js';
+import { timecodeSlug } from './time.ts';
 
 const UNSAFE = /[^a-zA-Z0-9-_]+/g;
 const MAX_BASE_LENGTH = 48;

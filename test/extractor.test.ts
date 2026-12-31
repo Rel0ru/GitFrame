@@ -12,9 +12,9 @@ import {
   waitForEvent,
   PRESENT_TIMEOUT_MS,
   waitForPresentedFrame,
-} from '../src/app/extractor.js';
-import { formatById } from '../src/lib/format.js';
-import { FakeCanvas, FakeVideo, flush, inertTimers, instantTimers } from './helpers/fakes.js';
+} from '../src/app/extractor.ts';
+import { formatById } from '../src/lib/format.ts';
+import { FakeCanvas, FakeVideo, flush, inertTimers, instantTimers } from './helpers/fakes.ts';
 
 const noYield = (): Promise<void> => Promise.resolve();
 

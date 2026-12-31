@@ -6,17 +6,17 @@
  * network, and nothing is persisted — see `lib/settings.ts`.
  */
 
-import { type VideoCodec, readCodec } from '../lib/codec.js';
+import { type VideoCodec, readCodec } from '../lib/codec.ts';
 import {
   type GrabIdentity,
   outputSignature,
   videoKeyFor,
-} from '../lib/dedupe.js';
-import { IMAGE_FORMATS, formatBytes, formatById } from '../lib/format.js';
-import { type BlobLike, type FrameTiming, readFrameTiming } from '../lib/mp4.js';
-import { frameFileName, sanitizeBaseName, uniqueName, zipFileName } from '../lib/naming.js';
-import { MAX_PLAN_FRAMES, buildPlan, describePlan, framesInRange } from '../lib/plan.js';
-import { SIZE_PRESETS, fitToMaxEdge } from '../lib/scale.js';
+} from '../lib/dedupe.ts';
+import { IMAGE_FORMATS, formatBytes, formatById } from '../lib/format.ts';
+import { type BlobLike, type FrameTiming, readFrameTiming } from '../lib/mp4.ts';
+import { frameFileName, sanitizeBaseName, uniqueName, zipFileName } from '../lib/naming.ts';
+import { MAX_PLAN_FRAMES, buildPlan, describePlan, framesInRange } from '../lib/plan.ts';
+import { SIZE_PRESETS, fitToMaxEdge } from '../lib/scale.ts';
 import {
   MAX_FRAME_COUNT,
   MAX_INTERVAL_SECONDS,
@@ -24,23 +24,28 @@ import {
   MIN_INTERVAL_SECONDS,
   type Settings,
   createSettings,
-} from '../lib/settings.js';
+} from '../lib/settings.ts';
 import {
   type ClipFacts,
+  type ContactSheet,
   type ExtractSummary,
   MANIFEST_NAME,
   type ScriptApi,
   type ScriptFrame,
   type ScriptSettings,
+  type SheetOptions,
   buildManifest,
   frameFacts,
+  manifestText,
   settingsProblems,
+  sheetProblems,
   toAppSettings,
   toBase64,
-} from '../lib/script.js';
-import { shareParts } from '../lib/share.js';
-import { FrameStore, type Frame } from '../lib/store.js';
-import { TapTracker } from '../lib/taps.js';
+} from '../lib/script.ts';
+import { shareParts } from '../lib/share.ts';
+import { DEFAULT_SHEET_FRAMES, layoutSheet } from '../lib/sheet.ts';
+import { FrameStore, type Frame } from '../lib/store.ts';
+import { TapTracker } from '../lib/taps.ts';
 import {
   type FrameTimeline,
   clamp,
@@ -56,10 +61,13 @@ import {
   stepStandardFps,
   stepWholeFps,
   tableTimeline,
-} from '../lib/time.js';
-import { ZipWriter, fitsInZip } from '../lib/zip.js';
+} from '../lib/time.ts';
+import { ZipWriter, fitsInZip } from '../lib/zip.ts';
 import {
   type CanvasLike,
+  type CapturedFrame,
+  type ExtractResult,
+  type FrameRenderer,
   type TimerLike,
   type VideoLike,
   createCanvasRenderer,
@@ -68,7 +76,8 @@ import {
   supportsWideColour,
   waitForEvent,
   waitForPresentedFrame,
-} from './extractor.js';
+} from './extractor.ts';
+import { createSheetRenderer } from './sheet.ts';
 
 /** What the frame-rate field's hint says, by where the value came from. */
 const FPS_HINTS = {
@@ -1608,64 +1617,22 @@ export function createApp(deps: UiDeps): AppHandle {
       return { added: [], alreadyInGallery, failed: [], cancelled: false, requested, truncated };
     }
 
-    pausePlayback();
-    const resumeAt = video.currentTime;
-    const run = new AbortController();
-    abort = run;
-    openOverlay('Extracting frames…');
-    setProgress(0, times.length);
-    el.autoBtn.disabled = true;
-    // Timed from the progress sheet opening to the frames being in the
-    // gallery, leaving out any time spent held in the background.
-    const startedAt = now();
-    let heldMs = 0;
-    const elapsedMs = (): number => now() - startedAt - heldMs;
-    let releaseWake = await acquireWake();
+    const pending: Frame[] = [];
+    const onFrame = (captured: CapturedFrame): void => {
+      pending.push(
+        toFrame(
+          captured.time,
+          positionAt(line, captured.time),
+          captured.blob,
+          captured.size.width,
+          captured.size.height,
+          signature,
+          captured.thumb,
+        ),
+      );
+    };
     const renderer = makeRenderer(settings.maxEdge, THUMB_MAX_EDGE);
-
-    try {
-      const pending: Frame[] = [];
-      const result = await extractFrames({
-        video,
-        times,
-        renderer,
-        signal: run.signal,
-        timers,
-        ...(deps.yieldToUi ? { yieldToUi: deps.yieldToUi } : {}),
-        isSuspended: isHidden,
-        isHeld: () => isHidden() || asleep,
-        gate: async () => {
-          if (!isHidden() && !asleep) return;
-          const heldFrom = now();
-          await waitUntilVisible(run.signal);
-          await wakeForRun(run.signal);
-          heldMs += now() - heldFrom;
-          // The platform drops a wake lock when the page is hidden.
-          releaseWake?.();
-          releaseWake = await acquireWake();
-        },
-        onFrame: (captured) => {
-          pending.push(
-            toFrame(
-              captured.time,
-              positionAt(line, captured.time),
-              captured.blob,
-              captured.size.width,
-              captured.size.height,
-              signature,
-              captured.thumb,
-            ),
-          );
-        },
-        onProgress: (progress) => {
-          setProgress(
-            progress.completed,
-            progress.total,
-            `${progress.failed > 0 ? ` · ${progress.failed} skipped` : ''} · ${formatSeconds(elapsedMs())}`,
-          );
-        },
-      });
-
+    return takeOver('Extracting frames…', times, renderer, onFrame, (result, elapsedMs) => {
       store.addMany(pending);
 
       const tookMs = elapsedMs();
@@ -1694,6 +1661,66 @@ export function createApp(deps: UiDeps): AppHandle {
         requested,
         truncated,
       };
+    });
+  }
+
+  /**
+   * Go through `times` with the video, handing each frame to `renderer`: with
+   * progress on the screen, the screen kept on, and the playhead put back at
+   * the end. Resolves to what `finish` makes of the result while the progress
+   * is still up, or to null, with a toast to say why, if the run breaks.
+   */
+  async function takeOver<R extends object, T>(
+    label: string,
+    times: readonly number[],
+    renderer: FrameRenderer<R>,
+    onFrame: (frame: CapturedFrame<R>) => void,
+    finish: (result: ExtractResult<R>, elapsedMs: () => number) => T | Promise<T>,
+  ): Promise<T | null> {
+    pausePlayback();
+    const resumeAt = video.currentTime;
+    const run = new AbortController();
+    abort = run;
+    openOverlay(label);
+    setProgress(0, times.length);
+    el.autoBtn.disabled = true;
+    // Timed from the progress sheet opening to the frames being in the
+    // gallery, leaving out any time spent held in the background.
+    const startedAt = now();
+    let heldMs = 0;
+    const elapsedMs = (): number => now() - startedAt - heldMs;
+    let releaseWake = await acquireWake();
+
+    try {
+      const result = await extractFrames({
+        video,
+        times,
+        renderer,
+        signal: run.signal,
+        timers,
+        ...(deps.yieldToUi ? { yieldToUi: deps.yieldToUi } : {}),
+        isSuspended: isHidden,
+        isHeld: () => isHidden() || asleep,
+        gate: async () => {
+          if (!isHidden() && !asleep) return;
+          const heldFrom = now();
+          await waitUntilVisible(run.signal);
+          await wakeForRun(run.signal);
+          heldMs += now() - heldFrom;
+          // The platform drops a wake lock when the page is hidden.
+          releaseWake?.();
+          releaseWake = await acquireWake();
+        },
+        onFrame,
+        onProgress: (progress) => {
+          setProgress(
+            progress.completed,
+            progress.total,
+            `${progress.failed > 0 ? ` · ${progress.failed} skipped` : ''} · ${formatSeconds(elapsedMs())}`,
+          );
+        },
+      });
+      return await finish(result, elapsedMs);
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Extraction failed');
       return null;
@@ -2405,8 +2432,14 @@ export function createApp(deps: UiDeps): AppHandle {
 
   /** Everything that goes in the ZIP of these frames: the images, in order, then the manifest. */
   function zipContents(items: readonly ExportItem[]): Array<{ name: string; blob: Blob }> {
-    const files = items.map(({ filename, blob, frame }) => ({ name: filename, blob, frame }));
-    return [...files, { name: MANIFEST_NAME, blob: buildManifest(files, clips) }];
+    const manifest = buildManifest(
+      items.map(({ filename, frame }) => ({ file: filename, ...frameFacts(frame) })),
+      clips,
+    );
+    return [
+      ...items.map(({ filename, blob }) => ({ name: filename, blob })),
+      { name: MANIFEST_NAME, blob: new Blob([manifestText(manifest)], { type: 'application/json' }) },
+    ];
   }
 
   function fitsInOneZip(items: readonly ExportItem[]): boolean {
@@ -2785,6 +2818,56 @@ export function createApp(deps: UiDeps): AppHandle {
     return summary;
   }
 
+  async function contactSheet(options: SheetOptions = {}): Promise<ContactSheet> {
+    const problems = sheetProblems(options);
+    if (problems.length > 0) throw new TypeError(`Invalid options: ${problems.join('; ')}`);
+    await whenLoaded();
+    let sheet: ContactSheet | null = null;
+    let refusal: string | null = null;
+    await track(async () => {
+      try {
+        await wake();
+        sheet = await makeSheet(options);
+      } catch (error) {
+        refusal = (error as Error).message;
+      }
+    });
+    if (!sheet) throw new Error(refusal ?? el.toast.textContent ?? 'The contact sheet failed');
+    return sheet;
+  }
+
+  async function makeSheet({ count = DEFAULT_SHEET_FRAMES, start = 0, end = null, maxEdge }: SheetOptions): Promise<ContactSheet | null> {
+    const range = rangeFrom({ start, end, mode: 'count' });
+    if (typeof range === 'string') throw new Error(range);
+    const line = timeline();
+    const { times } = buildPlan({
+      mode: 'count',
+      duration: clipDuration(),
+      ...range,
+      count,
+      timeline: line,
+      maxFrames: count,
+    });
+    const frames = times.map((time) => {
+      const { frameIndex, frameTime } = positionAt(line, time);
+      return { frameIndex, frameNumber: frameIndex + 1, startTime: frameTime };
+    });
+    const layout = layoutSheet(frames, { width: video.videoWidth, height: video.videoHeight }, maxEdge);
+    const renderer = createSheetRenderer(layout, times, deps.createCanvas);
+    return takeOver('Making a contact sheet…', times, renderer, () => {}, async (result) => {
+      if (result.cancelled) throw new Error('The contact sheet was cancelled');
+      const blob = await renderer.toBlob();
+      return {
+        base64: await toBase64(blob),
+        mime: blob.type,
+        width: layout.width,
+        height: layout.height,
+        frames,
+        failed: result.failures.map(({ time, message }) => ({ ...frames[times.indexOf(time)]!, message })),
+      };
+    });
+  }
+
   function frameById(id: string): Frame {
     const frame = store.get(id);
     if (!frame) throw new Error(`No frame ${id} in the gallery`);
@@ -2804,6 +2887,7 @@ export function createApp(deps: UiDeps): AppHandle {
       return { ...scriptFrame(frame), base64: await toBase64(frame.blob) };
     },
     getBlob: (id: string) => frameById(id).blob,
+    contactSheet,
   });
 
   /* ---------------------------------------------------------------- */

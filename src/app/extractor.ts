@@ -10,9 +10,9 @@
  *     button stay live while a few hundred frames are pulled.
  */
 
-import type { ImageFormat } from '../lib/format.js';
-import { qualityFor } from '../lib/format.js';
-import { fitToMaxEdge, type Size } from '../lib/scale.js';
+import type { ImageFormat } from '../lib/format.ts';
+import { qualityFor } from '../lib/format.ts';
+import { fitToMaxEdge, type Size } from '../lib/scale.ts';
 
 /** The slice of HTMLVideoElement this module needs. */
 export interface VideoLike {
@@ -44,12 +44,12 @@ export const DEFAULT_SEEK_TIMEOUT_MS = 8000;
 export const PRESENT_TIMEOUT_MS = 250;
 
 export class ExtractionError extends Error {
-  constructor(
-    message: string,
-    readonly time: number,
-  ) {
+  readonly time: number;
+
+  constructor(message: string, time: number) {
     super(message);
     this.name = 'ExtractionError';
+    this.time = time;
   }
 }
 
@@ -278,10 +278,15 @@ export async function seekTo(
 /* ------------------------------------------------------------------ */
 
 export interface Canvas2dLike {
+  fillStyle: unknown;
+  font: string;
+  textBaseline: string;
   imageSmoothingEnabled: boolean;
   imageSmoothingQuality?: 'low' | 'medium' | 'high';
   drawImage(source: never, dx: number, dy: number, dw: number, dh: number): void;
   clearRect(x: number, y: number, w: number, h: number): void;
+  fillRect(x: number, y: number, w: number, h: number): void;
+  fillText(text: string, x: number, y: number): void;
   getImageData(sx: number, sy: number, sw: number, sh: number): { readonly colorSpace?: string };
   /** Where the browser has it: what the context was actually created with. */
   getContextAttributes?(): { readonly colorSpace?: string };
@@ -304,17 +309,24 @@ export interface RenderResult {
   readonly thumb: Blob | null;
 }
 
-export interface FrameRenderer {
-  render(video: VideoLike): Promise<RenderResult>;
+/** Takes the frame on show, which is the one at `time`; `R` is what comes of it. */
+export interface FrameRenderer<R extends object = RenderResult> {
+  render(video: VideoLike, time: number): Promise<R>;
   /**
    * Copy the frame on show into the renderer, synchronously, and hand back
    * the rest of the work (scoring and encoding). Once this returns, the video
    * is free to move: a batch run seeks to the next frame while this one is
    * still being finished. Optional, so a renderer can offer only `render`.
    */
-  capture?(video: VideoLike): () => Promise<RenderResult>;
+  capture?(video: VideoLike, time: number): () => Promise<R>;
   /** Give the canvases' memory back now, once the last frame is finished. */
   release?(): void;
+}
+
+/** Draws every frame the same way, whatever its time. */
+export interface CanvasRenderer extends FrameRenderer {
+  render(video: VideoLike): Promise<RenderResult>;
+  capture(video: VideoLike): () => Promise<RenderResult>;
 }
 
 export interface RendererOptions {
@@ -360,7 +372,7 @@ export const THUMB_QUALITY = 0.8;
 /** An output this close to thumbnail size is its own thumbnail. */
 const THUMB_WORTHWHILE_RATIO = 1.5;
 
-function defaultCanvasFactory(): CanvasLike {
+export function defaultCanvasFactory(): CanvasLike {
   return document.createElement('canvas') as unknown as CanvasLike;
 }
 
@@ -370,7 +382,7 @@ function defaultCanvasFactory(): CanvasLike {
  * Reusing one canvas matters: allocating a fresh one per frame is what makes
  * long extraction runs stutter and eventually get the tab killed on iOS.
  */
-export function createCanvasRenderer(options: RendererOptions): FrameRenderer {
+export function createCanvasRenderer(options: RendererOptions): CanvasRenderer {
   const factory = options.createCanvas ?? defaultCanvasFactory;
   const canvas = factory();
   let thumbCanvas: CanvasLike | null = null;
@@ -455,12 +467,7 @@ export function createCanvasRenderer(options: RendererOptions): FrameRenderer {
 /* Batch extraction                                                    */
 /* ------------------------------------------------------------------ */
 
-export interface CapturedFrame {
-  readonly time: number;
-  readonly blob: Blob;
-  readonly size: Size;
-  readonly thumb: Blob | null;
-}
+export type CapturedFrame<R extends object = RenderResult> = R & { readonly time: number };
 
 export interface ExtractProgress {
   readonly completed: number;
@@ -469,15 +476,15 @@ export interface ExtractProgress {
   readonly time: number;
 }
 
-export interface ExtractOptions {
+export interface ExtractOptions<R extends object = RenderResult> {
   readonly video: VideoLike;
   readonly times: readonly number[];
-  readonly renderer: FrameRenderer;
+  readonly renderer: FrameRenderer<R>;
   readonly signal?: AbortSignal;
   readonly timers?: TimerLike;
   readonly seekTimeoutMs?: number;
   readonly onProgress?: (progress: ExtractProgress) => void;
-  readonly onFrame?: (frame: CapturedFrame) => void;
+  readonly onFrame?: (frame: CapturedFrame<R>) => void;
   /** Hands control back to the browser between frames. */
   readonly yieldToUi?: () => Promise<void>;
   /**
@@ -500,8 +507,8 @@ export interface ExtractOptions {
   readonly isHeld?: () => boolean;
 }
 
-export interface ExtractResult {
-  readonly frames: readonly CapturedFrame[];
+export interface ExtractResult<R extends object = RenderResult> {
+  readonly frames: ReadonlyArray<CapturedFrame<R>>;
   readonly failures: readonly ExtractionError[];
   readonly cancelled: boolean;
 }
@@ -521,8 +528,8 @@ const defaultYield = (): Promise<void> =>
  * as the frame before it has been copied, so the decoder finds the next frame
  * while the last one is scored and encoded, instead of the two taking turns.
  */
-export async function extractFrames(options: ExtractOptions): Promise<ExtractResult> {
-  const frames: CapturedFrame[] = [];
+export async function extractFrames<R extends object = RenderResult>(options: ExtractOptions<R>): Promise<ExtractResult<R>> {
+  const frames: Array<CapturedFrame<R>> = [];
   const failures: ExtractionError[] = [];
   const total = options.times.length;
   const yieldToUi = options.yieldToUi ?? defaultYield;
@@ -560,17 +567,17 @@ export async function extractFrames(options: ExtractOptions): Promise<ExtractRes
       if (early && failed && !(failed instanceof CancelledError)) failed = await startSeek(time);
       if (failed) throw failed;
 
-      let rendered: RenderResult;
+      let rendered: R;
       if (options.renderer.capture) {
-        const finish = options.renderer.capture(options.video);
+        const finish = options.renderer.capture(options.video, time);
         if (index + 1 < total && !options.signal?.aborted && !held()) {
           ahead = { index: index + 1, done: startSeek(options.times[index + 1]!) };
         }
         rendered = await finish();
       } else {
-        rendered = await options.renderer.render(options.video);
+        rendered = await options.renderer.render(options.video, time);
       }
-      const frame: CapturedFrame = { time, ...rendered };
+      const frame: CapturedFrame<R> = { time, ...rendered };
       frames.push(frame);
       options.onFrame?.(frame);
     } catch (error) {

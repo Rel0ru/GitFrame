@@ -23,7 +23,7 @@
  * file — yields `null`, and the caller keeps the frame rate it already had.
  */
 
-import { STANDARD_FPS } from './time.js';
+import { STANDARD_FPS } from './time.ts';
 
 /** The slice of `Blob` this module needs. */
 export interface BlobLike {
@@ -56,6 +56,11 @@ export interface FrameTiming {
    * by the cut frame's remaining length. Absent when the two agree.
    */
   readonly trimmed?: FrameLayout;
+  /**
+   * What to add to a time in `starts` for the timestamp the file itself gives
+   * that frame, before the edit list. Comes with `starts`.
+   */
+  readonly mediaOffset?: number;
 }
 
 export interface FrameLayout {
@@ -379,10 +384,16 @@ function timingFromMoov(view: DataView, moov: Box): FrameTiming | null {
       : (frames * timescale) / ticks;
     const fps = constant ? timescale / dominant : averageRate(average);
     if (!Number.isFinite(fps) || fps <= 0) continue;
-    if (!table) return { fps, constant, frames };
-    return table.trimmed
-      ? { fps, constant, frames, starts: table.starts, end: table.end, trimmed: table.trimmed }
-      : { fps, constant, frames, starts: table.starts, end: table.end };
+    if (!table || !window) return { fps, constant, frames };
+    return {
+      fps,
+      constant,
+      frames,
+      starts: table.starts,
+      end: table.end,
+      mediaOffset: window.mediaStart / timescale - window.delay,
+      ...(table.trimmed ? { trimmed: table.trimmed } : {}),
+    };
   }
   return null;
 }

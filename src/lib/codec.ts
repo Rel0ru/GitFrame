@@ -8,7 +8,7 @@
  * reads a few hundred bytes, whatever the size of the file.
  */
 
-import type { BlobLike } from './mp4.js';
+import type { BlobLike } from './mp4.ts';
 
 export interface VideoCodec {
   /** What people call it: "HEVC", "H.264", "ProRes 422 HQ". The file's own code where this knows no name. */

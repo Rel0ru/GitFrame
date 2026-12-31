@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gitframe": {
+      "command": "node",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/src/cli/mcp.ts"]
+    }
+  }
+}

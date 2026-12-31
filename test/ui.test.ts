@@ -7,11 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // took 5.07 s on CI), so the 5 s default is too tight.
 vi.setConfig({ testTimeout: 20_000 });
 
-import type { TimerLike } from '../src/app/extractor.js';
-import { createApp, type AppHandle, type ShareCandidate, type ShareOutcome, type UiDeps } from '../src/app/ui.js';
-import { FakeCanvas } from './helpers/fakes.js';
-import { mountMarkup, patchVideo, setFiles, tick, type FakeMedia } from './helpers/dom.js';
-import { readZip } from './helpers/zip.js';
+import type { TimerLike } from '../src/app/extractor.ts';
+import { createApp, type AppHandle, type ShareCandidate, type ShareOutcome, type UiDeps } from '../src/app/ui.ts';
+import { FakeCanvas } from './helpers/fakes.ts';
+import { mountMarkup, patchVideo, setFiles, tick, type FakeMedia } from './helpers/dom.ts';
+import { readZip } from './helpers/zip.ts';
 
 /**
  * Timers the test drives by hand, so a window that lapses on its own can be
