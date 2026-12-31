@@ -64,8 +64,12 @@ const { base64 } = await page.evaluate((id) => gitframe.getFrame(id), added[0].i
 - Always `await ready()` after loading a file. It waits for the frame rate and,
   for a clip trimmed part-way into a frame, for which frame layout this browser
   uses.
-- `frameIndex` counts from 0; the app's labels count from 1. Times are seconds,
-  and `startTime` is the one in labels and file names.
+- `frameNumber` counts from 1, as the app's labels and file names do;
+  `frameIndex` is the same from 0. Times are seconds, and `startTime` is the one
+  in labels and file names.
+- `cutFrame` in the clip's facts is only set for a clip trimmed part-way into a
+  frame. `dropped` (Chromium) numbers every frame one lower than `counted`
+  (Safari, so the iPhone) does.
 - One run is at most 300 frames. Past that, `interval` and `count` runs are
   spread evenly and `extract` says `truncated`; `every-frame` pulls the range's
   end in instead, so check the `end` that `getSettings` returns.
@@ -78,7 +82,8 @@ const { base64 } = await page.evaluate((id) => gitframe.getFrame(id), added[0].i
   share sheet, as in headless Chromium on Linux. The share sheet gets the images
   alone, and one frame is saved as a plain image.
 - Playwright's Chromium plays H.264 and VP9 but not HEVC, which iPhones record by
-  default ("High Efficiency"): `ready` rejects, with or without sound in the clip.
+  default ("High Efficiency"): `ready` rejects, naming the codec, with or without
+  sound in the clip.
   Convert those to VP9 in an MP4 first, which keeps the frame times:
   `ffmpeg -i in.mov -c:v libvpx-vp9 -b:v 0 -crf 20 -deadline realtime -cpu-used 8 -row-mt 1 -fps_mode passthrough -an out.mp4`.
 
@@ -87,6 +92,12 @@ const { base64 } = await page.evaluate((id) => gitframe.getFrame(id), added[0].i
 - A file with sound the browser can play and a picture it can't decode loads
   without an `error`, at 0×0. `ui.ts` rejects it at `loadeddata`, not at
   `loadedmetadata`, in case a browser reports the size late.
+- The codec comes from the file itself (`readCodec`, `src/lib/codec.ts`), for
+  MP4, MOV, WebM and Matroska. `rejectVideo` waits for it, so the message can
+  name it.
+- A file name is the video, the frame's number on screen and its time
+  (`frameFileName`), with nothing in it about the export. The first video keeps
+  its name and a second one with the same name gets `-2` (`savedAs` in `ui.ts`).
 - Nothing is uploaded and nothing is stored: no network calls from the page, no
   localStorage / IndexedDB / cookies / service worker, every response
   `Cache-Control: no-store`. The CSP in `worker/index.ts` enforces the first
@@ -104,7 +115,8 @@ const { base64 } = await page.evaluate((id) => gitframe.getFrame(id), added[0].i
   when the rate came from the file, else an even 1/fps grid. When a clip's edit
   list starts part-way into a frame, Safari shows that cut frame and Chromium
   (via FFmpeg) drops it and shifts the rest; `readFrameTiming` returns both
-  layouts (`trimmed`), and `ui.ts` switches only when a
+  layouts (`trimmed`). `settleLayout` finds out which one applies before the
+  first capture, and `ui.ts` switches only when a
   `requestVideoFrameCallback` time matches the trimmed layout exactly and the
   file's doesn't. Any other reported time is no evidence: never fall back to
   the grid on a mismatch (on iPhone that replaced correct times with wrong ones).

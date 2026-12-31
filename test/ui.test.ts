@@ -244,6 +244,7 @@ describe('loading a video', () => {
     const h = setup();
     await h.loadVideo();
     h.media.emitError();
+    await tick();
 
     expect(h.el('load-error').hidden).toBe(false);
     expect(h.el('load-error').textContent).toMatch(/couldn't be decoded/);
@@ -1074,6 +1075,7 @@ describe('picking several videos', () => {
     await h.loadVideos(['Beach.mov', 'Broken.mp4', 'Cat.mp4']);
     h.click('next-video');
     h.media.emitError();
+    await tick();
     await h.metadataArrives();
     expect(h.el('toast').textContent).toBe("Skipped Broken.mp4: it couldn't be decoded");
     expect(h.el('workspace').hidden).toBe(false);
@@ -1090,7 +1092,8 @@ describe('picking several videos', () => {
     h.media.setSize(0, 0);
     await h.metadataArrives();
     h.el('video').dispatchEvent(new Event('loadeddata'));
-    expect(h.el('toast').textContent).toBe("Skipped Hevc.mov: this browser can't show its format, probably HEVC");
+    await tick();
+    expect(h.el('toast').textContent).toBe("Skipped Hevc.mov: this browser can't show its format");
     h.media.setSize(1920, 1080);
     await h.metadataArrives();
     expect(h.el('video-meta').textContent).toBe('1920×1080 · 0:10 · video 2 of 2');
@@ -1101,10 +1104,12 @@ describe('picking several videos', () => {
     await h.loadVideos(['Beach.mov', 'Broken.mp4']);
     h.click('next-video');
     h.media.emitError();
+    await tick();
     await h.metadataArrives();
     expect(h.el('next-video').hidden).toBe(true);
     expect(h.el('video-meta').textContent).toBe('1920×1080 · 0:10');
     h.media.emitError();
+    await tick();
     expect(h.el('workspace').hidden).toBe(true);
     expect(h.el('load-error').hidden).toBe(false);
   });
@@ -2791,7 +2796,7 @@ describe('frame viewer', () => {
 
     expect(h.shareCalls).toHaveLength(1);
     expect(h.shareCalls[0]).toEqual([
-      { blob: h.app.store.all[2]!.blob, filename: 'My-Clip_001_00h00m03s000.jpg' },
+      { blob: h.app.store.all[2]!.blob, filename: 'My-Clip_091_00h00m03s000.jpg' },
     ]);
   });
 
@@ -2800,7 +2805,7 @@ describe('frame viewer', () => {
     open(h, 1);
     h.click('viewer-save');
     await h.app.whenIdle();
-    expect(h.downloads.map((d) => d.filename)).toEqual(['My-Clip_001_00h00m02s000.jpg']);
+    expect(h.downloads.map((d) => d.filename)).toEqual(['My-Clip_061_00h00m02s000.jpg']);
   });
 
   it('ignores its buttons once closed', async () => {
@@ -2957,7 +2962,7 @@ describe('export', () => {
     await h.app.whenIdle();
 
     expect(h.downloads).toHaveLength(1);
-    expect(h.downloads[0]!.filename).toBe('My-Clip_001_00h00m01s000.jpg');
+    expect(h.downloads[0]!.filename).toBe('My-Clip_031_00h00m01s000.jpg');
     expect(h.el('toast').textContent).toBe('Saved 1 frame');
   });
 
@@ -2998,14 +3003,14 @@ describe('export', () => {
     h.click('download-zip');
     await h.app.whenIdle();
     expect(await readZipNames(h.downloads[0]!.blob)).toEqual([
-      'Beach-Day_001_00h00m01s000.jpg',
-      'Dog_002_00h00m00s000.jpg',
-      'Dog_003_00h00m02s000.jpg',
+      'Beach-Day_031_00h00m01s000.jpg',
+      'Dog_001_00h00m00s000.jpg',
+      'Dog_061_00h00m02s000.jpg',
     ]);
     expect(h.downloads[0]!.filename).toBe('GitFrame_frames.zip');
   });
 
-  it('numbers archived frames sequentially in time order', async () => {
+  it('names archived frames by their number in the clip, in time order', async () => {
     const h = setup({ duration: 10 });
     await h.loadVideo();
     h.click('interval-plus'); // 2s apart -> 5 frames
@@ -3018,29 +3023,39 @@ describe('export', () => {
     const names = await readZipNames(h.downloads[0]!.blob);
     expect(names).toEqual([
       'My-Clip_001_00h00m00s000.jpg',
-      'My-Clip_002_00h00m02s000.jpg',
-      'My-Clip_003_00h00m04s000.jpg',
-      'My-Clip_004_00h00m06s000.jpg',
-      'My-Clip_005_00h00m08s000.jpg',
+      'My-Clip_061_00h00m02s000.jpg',
+      'My-Clip_121_00h00m04s000.jpg',
+      'My-Clip_181_00h00m06s000.jpg',
+      'My-Clip_241_00h00m08s000.jpg',
     ]);
   });
 
-  it('numbers a mixed batch and single grab without repeating a sequence', async () => {
-    const h = setup({ duration: 10 });
-    await h.loadVideo();
-    h.click('grab-btn');
-    await h.app.whenIdle();
-    h.click('interval-plus');
-    h.click('auto-btn');
-    await h.app.whenIdle();
-
+  it('calls a frame the same whatever it is exported with', async () => {
+    const h = await withFrames(3);
     h.click('download-zip');
     await h.app.whenIdle();
-
+    h.el('gallery').querySelectorAll<HTMLElement>('.tile')[1]!.click();
+    h.click('download-zip');
+    await h.app.whenIdle();
     const names = await readZipNames(h.downloads[0]!.blob);
-    const sequences = names.map((name) => name.split('_')[1]);
-    expect(new Set(sequences).size).toBe(names.length);
-    expect(sequences).toEqual([...sequences].sort());
+    expect(h.downloads[1]!.filename).toBe(names[1]);
+  });
+
+  it('numbers the second of two videos with the same name, in every export', async () => {
+    const h = setup({ duration: 10 });
+    for (const file of ['Clip.mov', 'Clip.mp4']) {
+      await h.loadVideo(file);
+      h.click('grab-btn');
+      await h.app.whenIdle();
+    }
+    h.click('download-zip');
+    await h.app.whenIdle();
+    h.el('gallery').querySelectorAll<HTMLElement>('.tile')[1]!.click();
+    h.click('download-zip');
+    await h.app.whenIdle();
+    const second = 'Clip-2_001_00h00m00s000.jpg';
+    expect(await readZipNames(h.downloads[0]!.blob)).toEqual(['Clip_001_00h00m00s000.jpg', second]);
+    expect(h.downloads[1]!.filename).toBe(second);
   });
 
   it('exports only the selection when one exists', async () => {
@@ -3049,7 +3064,7 @@ describe('export', () => {
     h.click('download-zip');
     await h.app.whenIdle();
 
-    expect(h.downloads[0]!.filename).toBe('My-Clip_001_00h00m01s000.jpg');
+    expect(h.downloads[0]!.filename).toBe('My-Clip_031_00h00m01s000.jpg');
   });
 
   it('can be cancelled mid-package', async () => {
@@ -3109,7 +3124,7 @@ describe('export via the share sheet', () => {
 
     expect(h.downloads).toHaveLength(0);
     expect(h.shareCalls).toHaveLength(1);
-    expect(h.shareCalls[0]).toEqual([{ blob: h.app.store.all[0]!.blob, filename: 'My-Clip_001_00h00m01s000.jpg' }]);
+    expect(h.shareCalls[0]).toEqual([{ blob: h.app.store.all[0]!.blob, filename: 'My-Clip_031_00h00m01s000.jpg' }]);
     expect(h.el('toast').textContent).toBe('Shared 1 frame');
   });
 
@@ -3123,9 +3138,9 @@ describe('export via the share sheet', () => {
     const shared = h.shareCalls[0]!;
     expect(shared).toHaveLength(3);
     expect(shared.map((f) => f.filename)).toEqual([
-      'My-Clip_001_00h00m01s000.jpg',
-      'My-Clip_002_00h00m02s000.jpg',
-      'My-Clip_003_00h00m03s000.jpg',
+      'My-Clip_031_00h00m01s000.jpg',
+      'My-Clip_061_00h00m02s000.jpg',
+      'My-Clip_091_00h00m03s000.jpg',
     ]);
     // Every frame goes over as its own image — nothing gets zipped first.
     for (const file of shared) expect(file.blob.type).toBe('image/jpeg');
@@ -3139,7 +3154,7 @@ describe('export via the share sheet', () => {
 
     expect(h.shareCalls).toHaveLength(1);
     expect(h.downloads).toHaveLength(1);
-    expect(h.downloads[0]!.filename).toBe('My-Clip_001_00h00m01s000.jpg');
+    expect(h.downloads[0]!.filename).toBe('My-Clip_031_00h00m01s000.jpg');
     expect(h.el('toast').textContent).toBe('Saved 1 frame');
   });
 
@@ -3241,11 +3256,10 @@ describe('an export too big for one share sheet', () => {
     expect(h.el('toast').textContent).toBe('Shared 5 frames');
     expect(h.app.store.unsavedCount).toBe(0);
     expect(h.downloads).toHaveLength(0);
-    // Numbered across the whole export, not from 1 in each part.
     expect(h.shareCalls.map((files) => files.map((file) => file.filename.split('_')[1]))).toEqual([
-      ['001', '002'],
-      ['003', '004'],
-      ['005'],
+      ['031', '061'],
+      ['091', '121'],
+      ['151'],
     ]);
   });
 
@@ -3268,9 +3282,9 @@ describe('an export too big for one share sheet', () => {
     expect(h.el('save-sheet').hidden).toBe(true);
     expect(h.downloads).toHaveLength(1);
     expect((await readZipNames(h.downloads[0]!.blob)).map((name) => name.split('_')[1])).toEqual([
-      '003',
-      '004',
-      '005',
+      '091',
+      '121',
+      '151',
     ]);
     expect(h.app.store.unsavedCount).toBe(0);
   });

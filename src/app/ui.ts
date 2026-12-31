@@ -6,6 +6,7 @@
  * network, and nothing is persisted — see `lib/settings.ts`.
  */
 
+import { type VideoCodec, readCodec } from '../lib/codec.js';
 import {
   type GrabIdentity,
   outputSignature,
@@ -316,14 +317,31 @@ export function createApp(deps: UiDeps): AppHandle {
    * file says, and Chromium drops it (see `FrameTiming.trimmed`).
    */
   let trimmedTable: FrameTimeline | null = null;
-  /** The loaded file, and how far the browser and the frame-time reader have got with it. */
-  let source: { readonly file: File; hasMetadata: boolean; hasTiming: boolean } | null = null;
+  /** Whether this clip's cut first frame, if it has one, is in `frameTable` (see `ClipFacts.cutFrame`). */
+  let cutFrame: ClipFacts['cutFrame'] = null;
+  /** Which layout applies has been asked of the browser for this clip (see `settleLayout`). */
+  let layoutAsked = false;
+  /** The loaded file, and how far the browser and the readers of its frame times and codec have got with it. */
+  let source: {
+    readonly file: File;
+    readonly codecRead: Promise<VideoCodec | null>;
+    hasMetadata: boolean;
+    hasTiming: boolean;
+  } | null = null;
+  /** The loaded video's codec, once read. */
+  let codec: VideoCodec | null = null;
   /** Why the last video picked could not be loaded, until another is. */
   let loadFailure: string | null = null;
   /** Scripts waiting for the video being loaded. */
   let loadWaiters: Array<() => void> = [];
   /** Facts of every video loaded so far, by video key, for the manifests of their frames. */
   const clips = new Map<string, ClipFacts>();
+  /**
+   * What each video's frames are saved under, by video key: its name, with a
+   * number after it for a second video of the same name. Settled when its first
+   * frame is captured, so a frame is called the same in every export.
+   */
+  const savedAs = new Map<string, string>();
   /** What the outer transport buttons move by. Kept for the session, across videos. */
   let skipFrames: SkipFrames = 6;
 
@@ -784,17 +802,20 @@ export function createApp(deps: UiDeps): AppHandle {
     sourceUrl = deps.createObjectURL(file);
     baseName = sanitizeBaseName(file.name);
     videoKey = videoKeyFor(file);
-    source = { file, hasMetadata: false, hasTiming: false };
+    source = { file, codecRead: readCodec(file), hasMetadata: false, hasTiming: false };
+    codec = null;
     loadFailure = null;
     frameTable = null;
     trimmedTable = null;
+    cutFrame = null;
+    layoutAsked = false;
     // A new source starts with a fresh decoder.
     asleep = false;
     // A trim range is a property of the clip it was set on, not a lasting
     // preference: carried into an unrelated video it would silently clip it.
     settings.rangeStart = 0;
     settings.rangeEnd = 0;
-    void applyFrameTiming(file, videoKey);
+    void applyFrameTiming(file, videoKey, source.codecRead);
     video.src = sourceUrl;
     try {
       video.load();
@@ -811,15 +832,17 @@ export function createApp(deps: UiDeps): AppHandle {
    * typed for an earlier clip is not carried over as if it were known: a file
    * that stores no rate says so, and the field keeps its value for them to set.
    */
-  async function applyFrameTiming(file: File, key: string): Promise<void> {
+  async function applyFrameTiming(file: File, key: string, codecRead: Promise<VideoCodec | null>): Promise<void> {
     let timing: FrameTiming | null = null;
     try {
       timing = await (deps.readFrameTiming ?? readFrameTiming)(file);
     } catch {
       timing = null;
     }
+    const foundCodec = await codecRead;
     // A different video was picked while this one was being read.
     if (key !== videoKey) return;
+    codec = foundCodec;
     if (timing) {
       settings.fps = normalizeFps(timing.fps, settings.fps);
       fpsSource = 'file';
@@ -832,6 +855,7 @@ export function createApp(deps: UiDeps): AppHandle {
         frameTable && timing.trimmed && timing.trimmed.starts.length > 0
           ? tableTimeline(timing.trimmed.starts, timing.trimmed.end)
           : null;
+      cutFrame = trimmedTable ? 'counted' : null;
       checkPresentedFrame();
     } else {
       fpsSource = 'unreadable';
@@ -911,13 +935,31 @@ export function createApp(deps: UiDeps): AppHandle {
   on(video, 'loadeddata', () => {
     if (!source || source.hasMetadata) return;
     if (video.videoWidth > 0) showMetadata();
-    else rejectVideo("this browser can't show its format, probably HEVC", "This browser can't show that video's format, probably HEVC");
+    else {
+      void rejectVideo((format) => ({
+        why: `this browser can't show ${format ? `${format} video` : 'its format'}`,
+        message: `This browser can't show ${format ? `${format} video` : "that video's format"}`,
+      }));
+    }
   });
 
-  on(video, 'error', () => rejectVideo("it couldn't be decoded", "That file couldn't be decoded"));
+  on(video, 'error', () => {
+    void rejectVideo((format) => ({
+      why: `${format ? `its ${format} video` : 'it'} couldn't be decoded`,
+      message: `That ${format ? `${format} video` : 'file'} couldn't be decoded`,
+    }));
+  });
 
-  /** Give up on the video being loaded: `why` it was skipped, or what is wrong with the only one. */
-  function rejectVideo(why: string, message: string): void {
+  /**
+   * Give up on the video being loaded, once its file has said which codec it
+   * is in: `why` it was skipped, or the `message` about the only one.
+   */
+  async function rejectVideo(explain: (codec: string | null) => { why: string; message: string }): Promise<void> {
+    const rejected = source;
+    if (!rejected) return;
+    const { why, message } = explain((await rejected.codecRead)?.name ?? null);
+    // Another was picked meanwhile, or this one was turned down already.
+    if (source !== rejected) return;
     // One of several picked videos that won't play is dropped from the set,
     // and the next one loads, rather than ending the session on it.
     if (picked.length > 1) {
@@ -1127,6 +1169,7 @@ export function createApp(deps: UiDeps): AppHandle {
     trimmedTable = null;
     if (matchesTrimmed) {
       frameTable = trimmed;
+      cutFrame = 'dropped';
       renderSettings();
     }
   }
@@ -1353,6 +1396,7 @@ export function createApp(deps: UiDeps): AppHandle {
     signature: string,
     thumb: Blob | null,
   ): Frame {
+    if (!savedAs.has(videoKey)) savedAs.set(videoKey, uniqueName(baseName, new Set(savedAs.values())));
     return {
       id: store.nextId(),
       time,
@@ -1372,14 +1416,14 @@ export function createApp(deps: UiDeps): AppHandle {
     };
   }
 
-  /** Name a frame by its position in the set being exported. */
-  function exportNameFor(frame: Frame, index: number, total: number): string {
+  /** What a frame is saved as, whatever else is saved with it. */
+  function exportNameFor(frame: Frame): string {
     return frameFileName({
-      base: frame.source,
-      index: index + 1,
+      base: savedAs.get(frame.videoKey) ?? frame.source,
+      frameIndex: frame.frameIndex,
+      frameCount: frame.frameCount,
       time: frame.frameTime,
       ext: frame.ext,
-      total,
     });
   }
 
@@ -1471,6 +1515,7 @@ export function createApp(deps: UiDeps): AppHandle {
     // A grab right after a step or a move would otherwise draw whatever the
     // decoder had on show before the seek landed.
     await pictureSettled();
+    if (!layoutAsked) await settleLayout();
     const candidate = currentGrab();
     if (store.findDuplicate(candidate)) {
       await moveOnFromGrabbed();
@@ -1535,6 +1580,7 @@ export function createApp(deps: UiDeps): AppHandle {
 
   /** Run the current plan. Resolves to what came of it, or to null when there was nothing to run or it broke. */
   async function runExtraction(): Promise<ExtractSummary | null> {
+    if (!layoutAsked) await settleLayout();
     const plan = currentPlan();
     if (plan.times.length === 0) {
       toast('Nothing to extract');
@@ -2242,12 +2288,12 @@ export function createApp(deps: UiDeps): AppHandle {
       toast('No frames to download');
       return;
     }
-    const items: ExportItem[] = frames.map((frame, index) => ({
+    const items: ExportItem[] = frames.map((frame) => ({
       id: frame.id,
       source: frame.source,
       frame,
       blob: frame.blob,
-      filename: exportNameFor(frame, index, frames.length),
+      filename: exportNameFor(frame),
     }));
 
     // Try the OS share sheet first — on iOS this is what puts a single image
@@ -2359,12 +2405,7 @@ export function createApp(deps: UiDeps): AppHandle {
 
   /** Everything that goes in the ZIP of these frames: the images, in order, then the manifest. */
   function zipContents(items: readonly ExportItem[]): Array<{ name: string; blob: Blob }> {
-    const taken = new Set<string>();
-    const files = items.map(({ filename, blob, frame }) => {
-      const name = uniqueName(filename, taken);
-      taken.add(name);
-      return { name, blob, frame };
-    });
+    const files = items.map(({ filename, blob, frame }) => ({ name: filename, blob, frame }));
     return [...files, { name: MANIFEST_NAME, blob: buildManifest(files, clips) }];
   }
 
@@ -2591,6 +2632,9 @@ export function createApp(deps: UiDeps): AppHandle {
       fpsSource: fpsSource === 'file' || fpsSource === 'user' ? fpsSource : 'assumed',
       variableRate: fpsVaries,
       frameCount: timeline().count,
+      cutFrame: fpsSource === 'file' ? cutFrame : null,
+      codec: codec?.name ?? null,
+      codecId: codec?.id ?? null,
     };
   }
 
@@ -2617,23 +2661,24 @@ export function createApp(deps: UiDeps): AppHandle {
       if (!source) throw new Error('No video loaded: put a file in #file-input first');
       await new Promise<void>((resolve) => loadWaiters.push(resolve));
     }
-    if (trimmedTable) await track(settleLayout);
+    if (trimmedTable && !layoutAsked) await track(settleLayout);
     // Another video can have been picked during that wait.
     return source && isLoaded() ? clipFacts(source.file) : whenLoaded();
   }
 
   /**
-   * Find out now which layout the browser uses, where the clip has two. A
-   * person has moved the video, and so settled it, long before extracting; a
-   * script extracts straight away, and would get every frame's number and time
-   * from the wrong one. The first frame fits both, so this looks at a middle
-   * one, at a time well inside a frame of either layout: the middle of a frame
-   * in one can be the edge between two in the other.
+   * Find out now which layout the browser uses, where the clip has two and no
+   * step or scrub has settled it yet: a capture before that would get every
+   * frame's number, time and file name from the wrong one. The first frame fits
+   * both, so this looks at a middle one, at a time well inside a frame of
+   * either layout: the middle of a frame in one can be the edge between two in
+   * the other. Asked once per clip.
    */
   async function settleLayout(): Promise<void> {
     const table = frameTable;
     const trimmed = trimmedTable;
     if (!table || !trimmed || typeof video.requestVideoFrameCallback !== 'function') return;
+    layoutAsked = true;
     pausePlayback();
     const resumeAt = video.currentTime;
     const middle = Math.floor(table.count / 2);

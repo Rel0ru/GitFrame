@@ -27,9 +27,7 @@ export interface Frame {
   readonly height: number;
   /**
    * File extension for this frame's encoding. Stored per frame because the
-   * output format can be changed between captures. File *names* are assigned at
-   * export time from each frame's position, so a batch run numbers 001..N in
-   * time order rather than inheriting whatever the gallery count happened to be.
+   * output format can be changed between captures.
    */
   readonly ext: string;
   /** The quality (0.3–1) and colour it was captured with, since the settings can change after. */
